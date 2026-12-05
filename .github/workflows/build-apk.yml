@@ -42,7 +42,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions and App Icon
+      - name: Configure Android permissions, Icon, and Signing
         run: |
           python3 - <<'EOF'
           from pathlib import Path
@@ -77,28 +77,15 @@ jobs:
                           shutil.copy(icon_src, target)
           EOF
 
-      - name: Update versionCode for seamless updates
+      - name: Build Debug APK with Native Gradle Signing
         run: |
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/g" android/app/build.gradle
-          sed -i 's/versionName "1.0"/versionName "1.0.${{ github.run_number }}"/g' android/app/build.gradle
-
-      - name: Build Signed APK
-        run: |
+          if [ -f android-release.keystore ]; then
+            mkdir -p ~/.android
+            cp android-release.keystore ~/.android/debug.keystore
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-          if [ -f ../android-release.keystore ]; then
-            BUILD_TOOLS_DIR=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -n 1)
-            $BUILD_TOOLS_DIR/zipalign -v -p 4 app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-aligned.apk
-            $BUILD_TOOLS_DIR/apksigner sign \
-              --ks ../android-release.keystore \
-              --ks-pass pass:tawasolpass \
-              --ks-key-alias tawasol \
-              --key-pass pass:tawasolpass \
-              --out app/build/outputs/apk/debug/app-signed.apk \
-              app/build/outputs/apk/debug/app-aligned.apk
-            mv app/build/outputs/apk/debug/app-signed.apk app/build/outputs/apk/debug/app-debug.apk
-          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
