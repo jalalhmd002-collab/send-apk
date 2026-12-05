@@ -24,9 +24,6 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Prepare web assets
         run: |
           mkdir -p www
@@ -48,17 +45,12 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android Permissions, Icon, and Keystore Signing
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Configure Android Permissions, Icon, and Keystore
         run: |
           python3 - <<'EOF'
-          import os
           import shutil
           from pathlib import Path
 
-          # 1. إضافة الصلاحيات المطلوبة
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
           perms = [
@@ -78,7 +70,6 @@ jobs:
               )
               manifest_path.write_text(content, encoding="utf-8")
 
-          # 2. نسخ الأيقونة المتوفرة (icon-192.png أو apple-touch-icon.png)
           icon_src = next((Path(p) for p in ["icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
           if icon_src:
               res_dir = Path("android/app/src/main/res")
@@ -88,34 +79,35 @@ jobs:
                       if target.exists():
                           shutil.copy(icon_src, target)
 
-          # 3. نسخ Keystore وتهيئة التوقيع الرسمي في Gradle
           ks_src = Path("android-release.keystore")
           if ks_src.exists():
               shutil.copy(ks_src, Path("android/app/android-release.keystore"))
               gradle_path = Path("android/app/build.gradle")
               gradle_txt = gradle_path.read_text(encoding="utf-8")
-              
-              signing_block = f"""
-          android {{
-              signingConfigs {{
-                  release {{
+              signing_block = """
+          android {
+              signingConfigs {
+                  release {
                       storeFile file('android-release.keystore')
-                      storePassword '{os.environ.get("KEYSTORE_PASSWORD", "")}'
+                      storePassword System.getenv("KEYSTORE_PASSWORD")
                       keyAlias 'tawasol'
-                      keyPassword '{os.environ.get("KEY_PASSWORD", "")}'
-                  }}
-              }}
-              buildTypes {{
-                  release {{
+                      keyPassword System.getenv("KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  release {
                       signingConfig signingConfigs.release
-                  }}
-              }}
-          }}
+                  }
+              }
+          }
           """
               gradle_path.write_text(gradle_txt + "\n" + signing_block, encoding="utf-8")
           EOF
 
       - name: Build Signed Release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd android
           chmod +x gradlew
