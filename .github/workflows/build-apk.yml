@@ -33,7 +33,7 @@ jobs:
           if [ ! -f package.json ]; then
             npm init -y
           fi
-          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+          npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/local-notifications@7
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
             npx cap init "Tawasol" "com.pchat.messenger" --web-dir www
           fi
@@ -42,10 +42,12 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions
+      - name: Configure Android permissions and App Icon
         run: |
           python3 - <<'EOF'
           from pathlib import Path
+          import shutil
+
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
           perms = [
@@ -53,6 +55,8 @@ jobs:
               '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
               '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
               '<uses-permission android:name="android.permission.CAMERA" />',
+              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+              '<uses-permission android:name="android.permission.VIBRATE" />',
           ]
           missing = [p for p in perms if p not in content]
           if missing:
@@ -62,13 +66,37 @@ jobs:
                   1,
               )
               manifest_path.write_text(content, encoding="utf-8")
+
+          icon_src = Path("icon-512.png")
+          if icon_src.exists():
+              res_dir = Path("android/app/src/main/res")
+              for mipmap in res_dir.glob("mipmap-*"):
+                  for target_name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
+                      target = mipmap / target_name
+                      if target.exists():
+                          shutil.copy(icon_src, target)
           EOF
 
-      - name: Build Debug APK
+      - name: Update versionCode for seamless updates
+        run: |
+          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/g" android/app/build.gradle
+          sed -i 's/versionName "1.0"/versionName "1.0.${{ github.run_number }}"/g' android/app/build.gradle
+
+      - name: Build Signed APK
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
+          if [ -f ../android-release.keystore ]; then
+            $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -n 1)/apksigner sign \
+              --ks ../android-release.keystore \
+              --ks-pass pass:tawasolpass \
+              --ks-key-alias tawasol \
+              --key-pass pass:tawasolpass \
+              --out app/build/outputs/apk/debug/app-signed.apk \
+              app/build/outputs/apk/debug/app-debug.apk
+            mv app/build/outputs/apk/debug/app-signed.apk app/build/outputs/apk/debug/app-debug.apk
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
