@@ -1,4 +1,5 @@
-name: Build Android APK
+name: Build Signed Android APK
+
 on:
   push:
     branches:
@@ -23,10 +24,15 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Prepare web assets
         run: |
           mkdir -p www
-          cp index.html style.css manifest.json sw.js ringtone.wav *.js *.png www/
+          for file in index.html style.css manifest.json sw.js ringtone.wav *.js *.png *.jpg; do
+            [ -e "$file" ] && cp "$file" www/
+          done
 
       - name: Initialize Capacitor Android project
         run: |
@@ -42,12 +48,17 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions, Icon, and Signing
+      - name: Configure Android Permissions, Icon, and Keystore Signing
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           python3 - <<'EOF'
-          from pathlib import Path
+          import os
           import shutil
+          from pathlib import Path
 
+          # 1. إضافة الصلاحيات المطلوبة
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
           perms = [
@@ -67,29 +78,52 @@ jobs:
               )
               manifest_path.write_text(content, encoding="utf-8")
 
-          icon_src = Path("icon-512.png")
-          if icon_src.exists():
+          # 2. نسخ الأيقونة المتوفرة (icon-192.png أو apple-touch-icon.png)
+          icon_src = next((Path(p) for p in ["icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
+          if icon_src:
               res_dir = Path("android/app/src/main/res")
               for mipmap in res_dir.glob("mipmap-*"):
                   for target_name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
                       target = mipmap / target_name
                       if target.exists():
                           shutil.copy(icon_src, target)
+
+          # 3. نسخ Keystore وتهيئة التوقيع الرسمي في Gradle
+          ks_src = Path("android-release.keystore")
+          if ks_src.exists():
+              shutil.copy(ks_src, Path("android/app/android-release.keystore"))
+              gradle_path = Path("android/app/build.gradle")
+              gradle_txt = gradle_path.read_text(encoding="utf-8")
+              
+              signing_block = f"""
+          android {{
+              signingConfigs {{
+                  release {{
+                      storeFile file('android-release.keystore')
+                      storePassword '{os.environ.get("KEYSTORE_PASSWORD", "")}'
+                      keyAlias 'tawasol'
+                      keyPassword '{os.environ.get("KEY_PASSWORD", "")}'
+                  }}
+              }}
+              buildTypes {{
+                  release {{
+                      signingConfig signingConfigs.release
+                  }}
+              }}
+          }}
+          """
+              gradle_path.write_text(gradle_txt + "\n" + signing_block, encoding="utf-8")
           EOF
 
-      - name: Build Debug APK with Native Gradle Signing
+      - name: Build Signed Release APK
         run: |
-          if [ -f android-release.keystore ]; then
-            mkdir -p ~/.android
-            cp android-release.keystore ~/.android/debug.keystore
-          fi
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
-      - name: Upload APK artifact
+      - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
-          name: tawasol-messenger-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: tawasol-messenger-signed-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
