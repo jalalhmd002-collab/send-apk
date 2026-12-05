@@ -14,6 +14,8 @@ const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MB
 const NATIVE_NOTIF_CHANNEL_ID = 'messages_calls';
 let nativeNotifChannelReady = false;
 let nativeNotifCounter = 1;
+let latestFcmToken = null;
+let pushListenersInitialized = false;
 
 const supabaseClient = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
@@ -428,10 +430,101 @@ async function scheduleNativeLocalNotification(title, body, options = {}) {
   } catch (_) {}
 }
 
+function getCapacitorPushNotifications() {
+  return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.PushNotifications
+    ? window.Capacitor.Plugins.PushNotifications
+    : null;
+}
+
+async function saveFcmTokenToSupabase(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return;
+  latestFcmToken = cleanToken;
+  if (!supabaseClient || !currentUser || !currentUser.phone) return;
+  currentUser.fcm_token = cleanToken;
+  try {
+    await supabaseClient
+      .from('members')
+      .update({ fcm_token: cleanToken })
+      .eq('phone', currentUser.phone);
+  } catch (_) {}
+}
+
+async function initPushNotifications() {
+  const PushNotifications = getCapacitorPushNotifications();
+  if (!PushNotifications) return;
+
+  if (!pushListenersInitialized && typeof PushNotifications.addListener === 'function') {
+    pushListenersInitialized = true;
+    try {
+      PushNotifications.addListener('registration', tokenObj => {
+        if (tokenObj && tokenObj.value) {
+          saveFcmTokenToSupabase(tokenObj.value);
+        }
+      });
+      PushNotifications.addListener('registrationError', err => {
+        console.warn('[Push] registrationError:', err);
+      });
+      PushNotifications.addListener('pushNotificationActionPerformed', action => {
+        const target =
+          action &&
+          action.notification &&
+          action.notification.data &&
+          action.notification.data.target;
+        if (target && typeof selectTarget === 'function') {
+          selectTarget(target);
+        }
+      });
+    } catch (_) {}
+  }
+
+  try {
+    await ensureNativeNotificationChannel();
+    if (typeof PushNotifications.checkPermissions === 'function') {
+      let perm = await PushNotifications.checkPermissions();
+      if (perm && perm.receive === 'prompt' && typeof PushNotifications.requestPermissions === 'function') {
+        perm = await PushNotifications.requestPermissions();
+      }
+      if (perm && perm.receive === 'granted' && typeof PushNotifications.register === 'function') {
+        await PushNotifications.register();
+      }
+    } else if (typeof PushNotifications.requestPermissions === 'function') {
+      const perm = await PushNotifications.requestPermissions();
+      if (perm && perm.receive === 'granted' && typeof PushNotifications.register === 'function') {
+        await PushNotifications.register();
+      }
+    }
+  } catch (_) {}
+
+  if (latestFcmToken) {
+    saveFcmTokenToSupabase(latestFcmToken);
+  }
+}
+
+async function sendPushNotification({ recipientPhones, title, body, data = {} }) {
+  if (!supabaseClient || !Array.isArray(recipientPhones) || !recipientPhones.length) return;
+  const cleanedPhones = [...new Set(recipientPhones.map(normalizePhone).filter(Boolean))];
+  if (!cleanedPhones.length) return;
+  try {
+    await supabaseClient.functions.invoke('send-push', {
+      body: {
+        recipientPhones: cleanedPhones,
+        title: String(title || 'تواصل'),
+        body: String(body || ''),
+        data
+      }
+    });
+  } catch (_) {}
+}
+
 Object.assign(window, {
   getCapacitorLocalNotifications,
+  getCapacitorPushNotifications,
   requestNativeNotificationPermissions,
   scheduleNativeLocalNotification,
+  saveFcmTokenToSupabase,
+  initPushNotifications,
+  sendPushNotification,
   openConfirmModal,
   closeConfirmModal,
   handleInputKeydown,

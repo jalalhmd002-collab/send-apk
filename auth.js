@@ -102,6 +102,7 @@ async function handleLogin() {
 
     ensureAudioContext();
     requestBrowserNotificationPermission();
+    initPushNotifications();
     await startRealtimeAndPresence();
     await syncAll();
   } catch (err) {
@@ -561,6 +562,7 @@ async function saveOwnProfile() {
 // استعادة الجلسة عند فتح الصفحة
 async function initApp() {
   requestNativeNotificationPermissions();
+  initPushNotifications();
   let savedPhone = null;
   let cachedUser = null;
 
@@ -606,6 +608,7 @@ async function initApp() {
       renderDirectory();
       renderMessages();
       requestBrowserNotificationPermission();
+      initPushNotifications();
     } catch (e) {}
 
     if (supabaseClient) {

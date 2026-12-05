@@ -755,6 +755,17 @@ async function startVoiceCall() {
       sdp: { type: offer.type, sdp: offer.sdp }
     });
 
+    sendPushNotification({
+      recipientPhones: [normalizePhone(activeCallPeerPhone)],
+      title: `مكالمة صوتية واردة من ${currentUser.name}`,
+      body: 'اضغط للرد على المكالمة الصوتية',
+      data: {
+        type: 'incoming_call',
+        from: normalizePhone(currentUser.phone),
+        target: normalizePhone(currentUser.phone)
+      }
+    });
+
     clearCallTimeoutTimer();
     callTimeoutTimer = setTimeout(() => {
       if (activePeerConnection && !callDurationTimer) {

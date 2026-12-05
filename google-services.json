@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "792331687611",
+    "project_id": "twasol-4b360",
+    "storage_bucket": "twasol-4b360.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:792331687611:android:73025a9dcef55ad3afbb9e",
+        "android_client_info": {
+          "package_name": "com.pchat.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDw9G-CMSkCkAT58oZJj405FaHipNr8KKI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

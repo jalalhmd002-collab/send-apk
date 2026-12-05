@@ -1252,6 +1252,39 @@ async function sendMessage(mediaPayload = null) {
       messages.push(data);
     }
     renderMessages();
+
+    const privateGroupObj = isPrivateGrp ? getPrivateGroupByTarget(activeTargetId) : null;
+    const recipientPhones = isPrivateGrp
+      ? ((privateGroupObj && Array.isArray(privateGroupObj.members) ? privateGroupObj.members : []).filter(
+          p => normalizePhone(p) !== normalizePhone(currentUser.phone)
+        ))
+      : activeTargetId === 'GROUP'
+        ? members.map(m => m.phone).filter(p => normalizePhone(p) !== normalizePhone(currentUser.phone))
+        : [activeTargetId];
+    const pushTitle = isPrivateGrp
+      ? `${currentUser.name} (${(privateGroupObj && privateGroupObj.name) || 'مجموعة خاصة'})`
+      : activeTargetId === 'GROUP'
+        ? `${currentUser.name} (المجموعة العامة)`
+        : currentUser.name;
+    const pushBody = content
+      ? (content.length > 120 ? `${content.slice(0, 120)}...` : content)
+      : mediaPayload && mediaPayload.media_type === 'image'
+        ? '📷 صورة'
+        : mediaPayload && mediaPayload.media_type === 'video'
+          ? '🎬 فيديو'
+          : mediaPayload && mediaPayload.media_type === 'audio'
+            ? '🎤 رسالة صوتية'
+            : `📄 ${(mediaPayload && mediaPayload.media_name) || 'مرفق'}`;
+
+    sendPushNotification({
+      recipientPhones,
+      title: pushTitle,
+      body: pushBody,
+      data: {
+        type: 'message',
+        target: isPrivateGrp ? activeTargetId : activeTargetId === 'GROUP' ? 'GROUP' : currentUser.phone
+      }
+    });
   }
 }
 
