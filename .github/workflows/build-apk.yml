@@ -1,4 +1,4 @@
-name: Build Signed Android APK
+name: Build Android APK
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -24,14 +25,13 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Prepare web assets
         run: |
           mkdir -p www
-          for file in index.html style.css manifest.json sw.js ringtone.wav *.js *.png *.jpg; do
-            if [ -e "$file" ]; then
-              cp "$file" www/
-            fi
-          done
+          cp index.html style.css manifest.json sw.js ringtone.wav *.js *.png www/
 
       - name: Initialize Capacitor Android project
         run: |
@@ -40,33 +40,40 @@ jobs:
           fi
           npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/local-notifications@7 @capacitor/push-notifications@7
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "Tawasol" "com.pchat.messenger" --web-dir www
+            npx cap init "تواصل" "com.pchat.messenger" --web-dir www
           fi
           if [ ! -d android ]; then
             npx cap add android
           fi
-          if [ -f google-services.json ]; then
-            cp google-services.json android/app/google-services.json
-          fi
+          cp google-services.json android/app/google-services.json
           npx cap sync android
 
-      - name: Configure Permissions, Icon, and Gradle Signing
+      - name: Configure Android permissions
         run: |
           python3 - <<'EOF'
-          import shutil
           from pathlib import Path
+          from xml.etree import ElementTree
 
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
           content = manifest_path.read_text(encoding="utf-8")
           perms = [
-              '<uses-permission android:name="android.permission.INTERNET" />',
-              '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
-              '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-              '<uses-permission android:name="android.permission.CAMERA" />',
-              '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
-              '<uses-permission android:name="android.permission.VIBRATE" />',
+              "INTERNET",
+              "RECORD_AUDIO",
+              "MODIFY_AUDIO_SETTINGS",
+              "CAMERA",
+              "WAKE_LOCK",
+              "USE_FULL_SCREEN_INTENT",
+              "POST_NOTIFICATIONS",
+              "VIBRATE",
           ]
-          missing = [p for p in perms if p not in content]
+          root = ElementTree.fromstring(content)
+          android_name = "{http://schemas.android.com/apk/res/android}name"
+          existing = {entry.get(android_name) for entry in root.findall("uses-permission")}
+          missing = [
+              f'<uses-permission android:name="android.permission.{permission}" />'
+              for permission in perms
+              if f"android.permission.{permission}" not in existing
+          ]
           if missing:
               content = content.replace(
                   "<application",
@@ -74,61 +81,68 @@ jobs:
                   1,
               )
               manifest_path.write_text(content, encoding="utf-8")
+          EOF
 
-          res_dir = Path("android/app/src/main/res")
-          anydpi_dir = res_dir / "mipmap-anydpi-v26"
-          if anydpi_dir.exists():
-              shutil.rmtree(anydpi_dir)
+      - name: Replace Android launcher icons
+        run: |
+          for dir in android/app/src/main/res/mipmap-*; do
+            if [ -d "$dir" ]; then
+              cp icon-512.png "$dir/ic_launcher.png"
+              cp icon-512.png "$dir/ic_launcher_round.png"
+              cp icon-512.png "$dir/ic_launcher_foreground.png"
+            fi
+          done
 
-          icon_src = next((Path(p) for p in ["icon-512.png", "icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
-          if icon_src:
-              for mipmap in res_dir.glob("mipmap-*"):
-                  for target_name in ["ic_launcher.png", "ic_launcher_round.png"]:
-                      target = mipmap / target_name
-                      if target.exists():
-                          shutil.copy(icon_src, target)
+      - name: Configure versioning and APK signing
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          cp android-release.keystore android/app/android-release.keystore
+          python3 - <<'EOF'
+          import os
+          import re
+          from pathlib import Path
 
+          run_number = os.environ["RUN_NUMBER"]
           gradle_path = Path("android/app/build.gradle")
-          g_text = gradle_path.read_text(encoding="utf-8")
-          g_text = g_text.replace("versionCode 1", "versionCode ${{ github.run_number }}")
-          g_text = g_text.replace('versionName "1.0"', 'versionName "1.0.${{ github.run_number }}"')
+          content = gradle_path.read_text(encoding="utf-8")
 
-          signing_block = """
-          signingConfigs {
-              release {
-                  storeFile file("../../android-release.keystore")
-                  storePassword "tawasolpass"
-                  keyAlias "tawasol"
-                  keyPassword "tawasolpass"
+          content = re.sub(r"versionCode\s+\d+", f"versionCode {run_number}", content, count=1)
+          content = re.sub(r'versionName\s+"[^"]*"', f'versionName "1.0.{run_number}"', content, count=1)
+
+          signing_block = '''    signingConfigs {
+                  release {
+                      storeFile file("android-release.keystore")
+                      storePassword "tawasolpass"
+                      keyAlias "tawasol"
+                      keyPassword "tawasolpass"
+                  }
               }
-          }
-          buildTypes {
-              release {
-                  signingConfig signingConfigs.release
-          """
-          if "signingConfigs" not in g_text:
-              g_text = g_text.replace("buildTypes {\n        release {", signing_block, 1)
-              if "signingConfigs" not in g_text:
-                  g_text = g_text.replace("buildTypes {", signing_block.replace("release {\n                  signingConfig signingConfigs.release", ""), 1)
-                  g_text = g_text.replace("minifyEnabled", "signingConfig signingConfigs.release\n            minifyEnabled", 1)
-          gradle_path.write_text(g_text, encoding="utf-8")
+          '''
+
+          if "signingConfigs" not in content:
+              content = content.replace("    buildTypes {", signing_block + "\n    buildTypes {", 1)
+
+          if "signingConfig signingConfigs.release" not in content:
+              content = re.sub(
+                  r"(buildTypes\s*\{\s*release\s*\{)",
+                  r"\1\n            signingConfig signingConfigs.release",
+                  content,
+                  count=1,
+              )
+
+          gradle_path.write_text(content, encoding="utf-8")
           EOF
 
       - name: Build Signed Release APK
         run: |
-          if [ ! -f android-release.keystore ]; then
-            keytool -genkeypair -v -keystore android-release.keystore -alias tawasol \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "tawasolpass" -keypass "tawasolpass" \
-              -dname "CN=Tawasol, OU=App, O=PChat, L=City, S=State, C=SA"
-          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease
 
-      - name: Upload Signed APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: tawasol-messenger-signed-apk
+          name: tawasol-messenger-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

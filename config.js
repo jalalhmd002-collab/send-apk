@@ -495,6 +495,20 @@ async function initPushNotifications() {
     await pushListenersReady;
   }
 
+  if (typeof PushNotifications.createChannel === 'function') {
+    try {
+      await PushNotifications.createChannel({
+        id: 'default',
+        name: 'Default',
+        importance: 5,
+        sound: 'default',
+        vibration: true
+      });
+    } catch (error) {
+      console.warn('[Push] Could not create default notification channel:', error.message);
+    }
+  }
+
   try {
     await ensureNativeNotificationChannel();
     if (typeof PushNotifications.checkPermissions === 'function') {
