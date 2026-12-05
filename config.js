@@ -478,7 +478,9 @@ async function initPushNotifications() {
       PushNotifications.addListener('pushNotificationActionPerformed', action => {
         const data = action?.notification?.data;
         if (data?.type === 'incoming_call') {
-          if (!isLoggingOut) handleIncomingCallPush(data);
+          if (!isLoggingOut) {
+            handleIncomingCallPush({ ...data, callerPhone: data.callerPhone || data.target });
+          }
         } else if (data?.target && currentUser && !isLoggingOut) {
           selectTarget(data.target);
         }

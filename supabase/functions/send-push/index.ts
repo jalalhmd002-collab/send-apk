@@ -18,6 +18,13 @@ interface PushRequestBody {
   data?: Record<string, unknown>;
 }
 
+interface FcmErrorResponse {
+  error?: {
+    status?: string;
+    details?: Array<{ '@type'?: string; errorCode?: string }>;
+  };
+}
+
 function base64UrlEncode(input: Uint8Array | string): string {
   const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
   let binary = '';
@@ -97,9 +104,13 @@ function stringifyDataPayload(data: Record<string, unknown> | undefined): Record
   const out: Record<string, string> = {};
   if (!data || typeof data !== 'object') return out;
   for (const [k, v] of Object.entries(data)) {
-    if (v !== undefined && v !== null) {
+    if (k !== 'from' && v !== undefined && v !== null) {
       out[k] = typeof v === 'string' ? v : JSON.stringify(v);
     }
+  }
+  // Older callers still send the reserved FCM key in the function request.
+  if (out.type === 'incoming_call' && !out.callerPhone && typeof data.from === 'string') {
+    out.callerPhone = data.from;
   }
   return out;
 }
@@ -215,13 +226,17 @@ Deno.serve(async (req: Request) => {
           }),
         });
 
-        const responseJson = await res.json().catch(() => ({}));
-        return {
-          tokenSuffix: token.slice(-8),
-          ok: res.ok,
-          status: res.status,
-          response: responseJson,
-        };
+        if (res.ok) return { ok: true, status: res.status };
+
+        const fcmResponse = (await res.json().catch(() => null)) as FcmErrorResponse | null;
+        const error = fcmResponse?.error;
+        const detail = Array.isArray(error?.details) ? error.details.find(
+          (entry) => entry?.['@type'] === 'type.googleapis.com/google.firebase.fcm.v1.FcmError',
+        ) : undefined;
+        const code = detail?.errorCode ?? error?.status;
+        const errorCode = typeof code === 'string' && /^[A-Z_]+$/.test(code) ? code : 'UNKNOWN';
+        console.warn('[send-push] FCM rejected notification', { status: res.status, errorCode });
+        return { ok: false, status: res.status, errorCode };
       }),
     );
 

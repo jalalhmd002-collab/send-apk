@@ -121,14 +121,14 @@ function clearIncomingCallPush() {
 }
 
 function handleIncomingCallPush(data) {
-  const from = normalizePhone(data.from);
+  const callerPhone = normalizePhone(data.callerPhone);
   const to = normalizePhone(data.to);
   const expiresAt = Number(data.expiresAt);
-  if (!from || !to || !data.callId || !Number.isFinite(expiresAt)) return;
+  if (!callerPhone || !to || !data.callId || !Number.isFinite(expiresAt)) return;
   if (activeVoiceCallId === data.callId) return;
 
   clearIncomingCallPush();
-  pendingIncomingCallPush = { callId: data.callId, from, to, expiresAt };
+  pendingIncomingCallPush = { callId: data.callId, callerPhone, to, expiresAt };
   requestIncomingCallOffer();
 }
 
@@ -151,7 +151,7 @@ function requestIncomingCallOffer() {
   if (callSignalingChannel?.state !== 'joined') return;
 
   // Realtime offers sent before a cold start are gone. Ask the caller to replay the live offer.
-  sendCallSignal('call-offer-request', { callId: call.callId, from: call.to, to: call.from });
+  sendCallSignal('call-offer-request', { callId: call.callId, from: call.to, to: call.callerPhone });
   clearTimeout(incomingCallPushRetryTimer);
   incomingCallPushRetryTimer = setTimeout(
     requestIncomingCallOffer,
@@ -847,7 +847,7 @@ async function startVoiceCall() {
       body: 'اضغط للرد على المكالمة الصوتية',
       data: {
         type: 'incoming_call',
-        from: senderPhone,
+        callerPhone: senderPhone,
         to: targetPhone,
         target: senderPhone,
         callId,
