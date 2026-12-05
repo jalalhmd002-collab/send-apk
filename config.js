@@ -1,8 +1,6 @@
 // ==========================================
 // إعدادات Supabase والحالة العامة
 // ==========================================
-const SUPABASE_URL = 'https://fbojhtnlyfqwwwjsdaiv.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_fVTRe2GGVdGjrK1rM_ab2Q_O5NpBAUe';
 const STORAGE_BUCKET = 'chat-media';
 const SESSION_STORAGE_KEY = 'pchat_supabase_session_v1';
 const CACHED_USER_STORAGE_KEY = 'pchat_cached_user_v1';
@@ -18,9 +16,31 @@ let latestFcmToken = null;
 let pendingFcmTokenWrite = Promise.resolve();
 let pushListenersReady = null;
 
-const supabaseClient = window.supabase
-  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
-  : null;
+let supabaseClient = null;
+let supabaseInitialization = null;
+
+async function loadSupabaseClient() {
+  const configEndpoint = window.Capacitor?.isNativePlatform?.() ? './api/config.json' : '/api/config';
+  const response = await fetch(configEndpoint, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Supabase configuration request failed (${response.status})`);
+
+  const { supabaseUrl, supabasePublishableKey } = await response.json();
+  if (typeof supabaseUrl !== 'string' || new URL(supabaseUrl).protocol !== 'https:' ||
+      typeof supabasePublishableKey !== 'string' || !/^sb_publishable_[a-zA-Z0-9_-]+$/.test(supabasePublishableKey)) {
+    throw new Error('Invalid Supabase public configuration');
+  }
+
+  supabaseClient = window.supabase.createClient(supabaseUrl, supabasePublishableKey);
+  return supabaseClient;
+}
+
+function initializeSupabaseClient() {
+  if (supabaseClient) return Promise.resolve(supabaseClient);
+  supabaseInitialization ??= loadSupabaseClient().finally(() => {
+    supabaseInitialization = null;
+  });
+  return supabaseInitialization;
+}
 
 let currentUser = null;
 let isLoggingOut = false;

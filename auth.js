@@ -71,7 +71,12 @@ async function handleLogin() {
   joinBtn.textContent = 'جاري التحقق...';
 
   try {
-    const { data, error } = await supabaseClient
+    const client = await initializeSupabaseClient().catch(() => null);
+    if (!client) {
+      errEl.textContent = 'تعذر تحميل إعدادات الاتصال. حاول مرة أخرى.';
+      return;
+    }
+    const { data, error } = await client
       .from('members')
       .select('*')
       .eq('phone', phone)
@@ -571,6 +576,15 @@ async function initApp() {
   let cachedUser = null;
 
   try {
+    await initializeSupabaseClient();
+  } catch (error) {
+    console.warn('[Supabase] Startup configuration unavailable:', error.message);
+    document.getElementById('loginScreen').style.display = 'flex';
+    document.getElementById('loginError').textContent = 'تعذر تحميل إعدادات الاتصال. حاول مرة أخرى.';
+    return;
+  }
+
+  try {
     savedPhone = localStorage.getItem(SESSION_STORAGE_KEY);
   } catch (e) {}
   if (!savedPhone) {
@@ -594,6 +608,7 @@ async function initApp() {
 
     // إعادة تثبيت النسخة الاحتياطية في localStorage والكوكيز
     saveCachedUserSession(currentUser);
+    if (latestFcmToken) saveFcmTokenToSupabase(latestFcmToken);
 
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');

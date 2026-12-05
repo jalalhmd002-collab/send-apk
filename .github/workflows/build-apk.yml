@@ -30,6 +30,27 @@ jobs:
           mkdir -p www
           cp index.html style.css manifest.json sw.js ringtone.wav *.js *.png www/
 
+      - name: Bundle public Supabase configuration
+        env:
+          VERCEL_APP_URL: ${{ vars.VERCEL_APP_URL }}
+        run: |
+          if [ -z "$VERCEL_APP_URL" ]; then
+            echo "::error::Set the repository variable VERCEL_APP_URL to the public HTTPS Vercel app URL."
+            exit 1
+          fi
+          mkdir -p www/api
+          curl --fail --silent --show-error --max-time 30 --proto '=https' \
+            --output www/api/config.json -- "${VERCEL_APP_URL%/}/api/config"
+          node -e '
+            const fs = require("node:fs");
+            const { supabaseUrl, supabasePublishableKey } = require("./www/api/config.json");
+            if (typeof supabaseUrl !== "string" || new URL(supabaseUrl).protocol !== "https:" ||
+                typeof supabasePublishableKey !== "string" || !/^sb_publishable_[a-zA-Z0-9_-]+$/.test(supabasePublishableKey)) {
+              throw new Error("Vercel returned invalid public Supabase configuration");
+            }
+            fs.writeFileSync("./www/api/config.json", JSON.stringify({ supabaseUrl, supabasePublishableKey }));
+          '
+
       - name: Initialize Capacitor Android project
         run: |
           if [ ! -f package.json ]; then
