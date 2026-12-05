@@ -205,8 +205,6 @@ async function publishStory() {
       }
       renderStoriesBar();
       closeStoryCreatorModal();
-      const preview = textVal.length > 100 ? `${textVal.slice(0, 100)}...` : textVal;
-      sendNtfyNotification(`✨ حالة جديدة من ${currentUser.name}: ${preview}`);
     } finally {
       pubBtn.disabled = false;
       pubBtn.textContent = 'نشر الحالة';
@@ -289,9 +287,6 @@ async function publishStory() {
     }
     renderStoriesBar();
     closeStoryCreatorModal();
-    const mediaLabel = mediaType === 'video' ? '🎬 فيديو' : '📷 صورة';
-    const storySummary = caption ? `${mediaLabel} - ${caption}` : mediaLabel;
-    sendNtfyNotification(`✨ حالة جديدة من ${currentUser.name}: ${storySummary}`);
   } catch (err) {
     errEl.textContent = (err && err.message) || 'حدث خطأ أثناء معالجة أو نشر الحالة';
   } finally {

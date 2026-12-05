@@ -102,7 +102,6 @@ async function handleLogin() {
 
     ensureAudioContext();
     requestBrowserNotificationPermission();
-    sendNtfyNotification(`🔓 تسجيل دخول: ${currentUser.name} (${currentUser.phone})`);
     await startRealtimeAndPresence();
     await syncAll();
   } catch (err) {
@@ -561,6 +560,7 @@ async function saveOwnProfile() {
 
 // استعادة الجلسة عند فتح الصفحة
 async function initApp() {
+  requestNativeNotificationPermissions();
   let savedPhone = null;
   let cachedUser = null;
 

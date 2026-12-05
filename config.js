@@ -11,7 +11,9 @@ const PINNED_CHATS_STORAGE_KEY = 'pchat_pinned_chats_v1';
 const MAX_PINNED_CHATS = 5;
 const GLOBAL_SOUND_STORAGE_KEY = 'pchat_global_sound_enabled_v1';
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MB
-const NTFY_TOPIC_URL = 'https://ntfy.sh/jalal_end1209_55';
+const NATIVE_NOTIF_CHANNEL_ID = 'messages_calls';
+let nativeNotifChannelReady = false;
+let nativeNotifCounter = 1;
 
 const supabaseClient = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
@@ -364,23 +366,72 @@ function autoResizeTextarea(el) {
   el.style.height = Math.min(el.scrollHeight, 110) + 'px';
 }
 
-async function sendNtfyNotification(message) {
-  const text = String(message || '').trim();
-  if (!text) return;
+function getCapacitorLocalNotifications() {
+  return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications
+    ? window.Capacitor.Plugins.LocalNotifications
+    : null;
+}
+
+async function ensureNativeNotificationChannel() {
+  const LocalNotifications = getCapacitorLocalNotifications();
+  if (!LocalNotifications || nativeNotifChannelReady) return;
+  nativeNotifChannelReady = true;
+  if (typeof LocalNotifications.createChannel === 'function') {
+    try {
+      await LocalNotifications.createChannel({
+        id: NATIVE_NOTIF_CHANNEL_ID,
+        name: 'الرسائل والمكالمات',
+        description: 'تنبيهات الرسائل والمكالمات الواردة',
+        importance: 5,
+        visibility: 1,
+        sound: 'default',
+        vibration: true
+      });
+    } catch (_) {}
+  }
+}
+
+async function requestNativeNotificationPermissions() {
+  const LocalNotifications = getCapacitorLocalNotifications();
+  if (!LocalNotifications || typeof LocalNotifications.requestPermissions !== 'function') return null;
   try {
-    await fetch(NTFY_TOPIC_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/plain; charset=utf-8'
-      },
-      body: text
+    const result = await LocalNotifications.requestPermissions();
+    await ensureNativeNotificationChannel();
+    return result;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function scheduleNativeLocalNotification(title, body, options = {}) {
+  const LocalNotifications = getCapacitorLocalNotifications();
+  if (!LocalNotifications || typeof LocalNotifications.schedule !== 'function') return;
+  try {
+    if (typeof LocalNotifications.checkPermissions === 'function') {
+      const perm = await LocalNotifications.checkPermissions();
+      if (perm && perm.display && perm.display !== 'granted') return;
+    }
+    await ensureNativeNotificationChannel();
+    const id = options.id || ((Date.now() + nativeNotifCounter++) % 2147483647);
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id,
+          title: String(title || 'تواصل'),
+          body: String(body || ''),
+          channelId: NATIVE_NOTIF_CHANNEL_ID,
+          sound: options.sound || 'default',
+          extra: options.extra || undefined
+        }
+      ]
     });
   } catch (_) {}
 }
 
 Object.assign(window, {
-  NTFY_TOPIC_URL,
-  sendNtfyNotification,
+  getCapacitorLocalNotifications,
+  requestNativeNotificationPermissions,
+  scheduleNativeLocalNotification,
   openConfirmModal,
   closeConfirmModal,
   handleInputKeydown,

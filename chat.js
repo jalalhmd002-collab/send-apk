@@ -170,6 +170,7 @@ function updateNotificationButtonUI() {
 }
 
 function requestBrowserNotificationPermission() {
+  requestNativeNotificationPermissions();
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission().then(() => updateNotificationButtonUI()).catch(() => {});
   } else {
@@ -181,6 +182,7 @@ function enableNotificationsAndAudio() {
   saveGlobalSoundSetting(true);
   ensureAudioContext();
   playNotificationChime();
+  requestNativeNotificationPermissions();
   if ('Notification' in window) {
     Notification.requestPermission().then(() => updateNotificationButtonUI()).catch(() => {});
   } else {
@@ -250,9 +252,13 @@ function showIncomingToast(msg) {
   playNotificationChime();
   startTitleFlash(senderName);
 
+  const ctxLabel = isPrivateGroup ? privateGroupObj.name : isPublicGroup ? 'المجموعة العامة' : 'خاص';
+  scheduleNativeLocalNotification(`${senderName} (${ctxLabel})`, preview, {
+    extra: { target: chatKey }
+  });
+
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try {
-      const ctxLabel = isPrivateGroup ? privateGroupObj.name : isPublicGroup ? 'المجموعة العامة' : 'خاص';
       const n = new Notification(`${senderName} (${ctxLabel})`, {
         body: preview
       });
@@ -301,6 +307,14 @@ function showReactionToast(msg, reactorPhone, emoji) {
 
   playNotificationChime();
   startTitleFlash(reactorName);
+
+  if (document.hidden || activeView !== 'CHAT' || activeTargetId !== chatKey) {
+    scheduleNativeLocalNotification(
+      `${reactorName} (${isGroup ? 'المجموعة العامة' : 'خاص'})`,
+      preview,
+      { extra: { target: chatKey } }
+    );
+  }
 
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try {
@@ -1238,26 +1252,6 @@ async function sendMessage(mediaPayload = null) {
       messages.push(data);
     }
     renderMessages();
-
-    const privateGroupObj = isPrivateGrp ? getPrivateGroupByTarget(activeTargetId) : null;
-    const targetMember = !isPrivateGrp && activeTargetId !== 'GROUP'
-      ? members.find(m => m.phone === activeTargetId)
-      : null;
-    const targetLabel = isPrivateGrp
-      ? (privateGroupObj && privateGroupObj.name) || 'مجموعة خاصة'
-      : activeTargetId === 'GROUP'
-        ? 'المجموعة العامة'
-        : (targetMember && targetMember.name) || activeTargetId;
-    const preview = content
-      ? (content.length > 120 ? `${content.slice(0, 120)}...` : content)
-      : mediaPayload && mediaPayload.media_type === 'image'
-        ? '📷 صورة'
-        : mediaPayload && mediaPayload.media_type === 'video'
-          ? '🎬 فيديو'
-          : mediaPayload && mediaPayload.media_type === 'audio'
-            ? '🎤 رسالة صوتية'
-            : `📄 ${(mediaPayload && mediaPayload.media_name) || 'مرفق'}`;
-    sendNtfyNotification(`💬 رسالة جديدة من ${currentUser.name} إلى ${targetLabel}: ${preview}`);
   }
 }
 
@@ -1851,12 +1845,6 @@ async function toggleMessageReaction(targetMsg, emoji) {
     .from('messages')
     .update({ reactions: current })
     .eq('id', targetMsg.id);
-
-  if (current[currentUser.phone] && targetMsg.sender_phone !== currentUser.phone) {
-    const recipientMember = members.find(m => m.phone === targetMsg.sender_phone);
-    const recipientName = (recipientMember && recipientMember.name) || targetMsg.sender_name || targetMsg.sender_phone;
-    sendNtfyNotification(`❤️ تفاعل ${currentUser.name} بـ ${emoji} على رسالة ${recipientName}`);
-  }
 }
 
 function openReactionsModal(targetMsg) {

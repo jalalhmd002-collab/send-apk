@@ -80,10 +80,6 @@ async function logVoiceCallEvent(peerPhone, contentText) {
       }
       if (typeof renderDirectory === 'function') renderDirectory();
       if (typeof renderMessages === 'function') renderMessages();
-      if (contentText.includes('فائتة')) {
-        const peerName = getCallPeerInfo(peerPhone).name;
-        sendNtfyNotification(`📵 مكالمة صوتية فائتة مع ${peerName}`);
-      }
     }
   } catch (e) {}
 }
@@ -675,6 +671,14 @@ function handleIncomingCallOffer(payload) {
     startTitleFlash('مكالمة واردة...');
   }
 
+  if (document.hidden) {
+    scheduleNativeLocalNotification(
+      `مكالمة صوتية واردة من ${name}`,
+      'مكالمة صوتية واردة...',
+      { id: 9001 }
+    );
+  }
+
   if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
     try {
       incomingCallNotification = new Notification(`مكالمة صوتية واردة من ${name}`, {
@@ -750,7 +754,6 @@ async function startVoiceCall() {
       to: normalizePhone(activeCallPeerPhone),
       sdp: { type: offer.type, sdp: offer.sdp }
     });
-    sendNtfyNotification(`📞 مكالمة صوتية من ${currentUser.name} إلى ${name}`);
 
     clearCallTimeoutTimer();
     callTimeoutTimer = setTimeout(() => {
