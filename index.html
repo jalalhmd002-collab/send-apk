@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>مجموعة التواصل الخاصة</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<meta name="theme-color" content="#181a1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="تواصل">
+<link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+<link rel="manifest" href="./manifest.json">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- إشعار الرسائل الجديدة أعلى الشاشة -->
+<div id="messageToast" class="toast-banner" role="alert" aria-live="polite" onclick="handleToastClick()">
+  <div class="toast-avatar" id="toastAvatar">؟</div>
+  <div class="toast-content">
+    <div class="toast-header">
+      <span class="toast-sender" id="toastSenderName"></span>
+      <span class="toast-badge" id="toastContextBadge"></span>
+    </div>
+    <div class="toast-preview" id="toastPreviewText"></div>
+  </div>
+</div>
+
+<!-- شاشة تسجيل الدخول برقم الهاتف وكلمة المرور -->
+<div id="loginScreen" style="display:none;">
+  <div class="login-box">
+    <div class="login-title">مجموعة التواصل الخاصة</div>
+    <div class="form-group">
+      <input type="text" id="phoneInput" inputmode="tel" placeholder="رقم الهاتف" autocomplete="tel" onkeypress="if(event.key==='Enter') handleLogin()">
+    </div>
+    <div class="form-group">
+      <input type="password" id="passwordInput" placeholder="كلمة المرور" autocomplete="current-password" onkeypress="if(event.key==='Enter') handleLogin()">
+    </div>
+    <button class="btn-primary" id="joinBtn" onclick="handleLogin()">تسجيل الدخول</button>
+    <div class="error-text" id="loginError"></div>
+  </div>
+</div>
+
+<!-- 1. الشاشة الرئيسية: قائمة المحادثات (نمط واتساب) -->
+<section id="homeScreen" class="screen-view">
+  <header>
+    <div class="header-info">
+      <div class="menu-trigger-wrap" id="homeMenuWrap">
+        <button type="button" class="user-menu-btn" onclick="toggleTopDropdown(event)" aria-label="قائمة الحساب والإعدادات">
+          <span class="user-menu-avatar" id="homeUserAvatar">أنا</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>
+        </button>
+        <div class="top-dropdown-menu" id="topDropdownMenu" onclick="event.stopPropagation()">
+          <div class="dropdown-user-header">
+            <div class="dropdown-user-name" id="dropdownUserName"></div>
+            <div class="dropdown-user-phone" id="dropdownUserPhone"></div>
+          </div>
+          <button type="button" class="dropdown-item notif-item" id="enableNotifBtn" onclick="closeTopDropdown(); enableNotificationsAndAudio()">
+            <span>تفعيل التنبيهات 🔔</span>
+          </button>
+          <button type="button" class="dropdown-item admin-only" id="adminPanelBtn" onclick="closeTopDropdown(); openAdminModal()">
+            <span>إدارة</span>
+            <span>🛡️</span>
+          </button>
+          <button type="button" class="dropdown-item" id="profileBtn" onclick="closeTopDropdown(); openProfileModal()">
+            <span>حسابي</span>
+            <span>👤</span>
+          </button>
+          <button type="button" class="dropdown-item" id="refreshBtn" onclick="closeTopDropdown(); syncAll()">
+            <span>تحديث</span>
+            <span>🔄</span>
+          </button>
+          <button type="button" class="dropdown-item" id="installAppBtn" style="display:none;" onclick="closeTopDropdown(); handleInstallAppClick()">
+            <span>تثبيت التطبيق 📲</span>
+          </button>
+          <div class="dropdown-divider"></div>
+          <button type="button" class="dropdown-item logout-item" id="dropdownLogoutBtn" onclick="closeTopDropdown(); openLogoutConfirmModal()">
+            <span>تسجيل الخروج</span>
+            <span>🚪</span>
+          </button>
+        </div>
+      </div>
+      <div class="header-titles">
+        <h1 id="homeHeaderTitle" onclick="handleHeaderTap()">مجموعة التواصل الخاصة</h1>
+        <span id="homeOnlineSummary">المحادثات</span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" id="createPrivateGroupBtn" class="icon-btn" onclick="openPrivateGroupModal()" title="إنشاء مجموعة خاصة" aria-label="إنشاء مجموعة خاصة" style="display:flex;align-items:center;gap:4px;font-size:12.5px;padding:6px 10px;">
+        <span>➕</span>
+        <span>مجموعة</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- شريط الحالات الأفقي (24 ساعة) -->
+  <section id="storiesBar" class="stories-bar-wrap" aria-label="الحالات"></section>
+
+  <div id="homeChatList" aria-label="قائمة المحادثات"></div>
+</section>
+
+<!-- 2. شاشة المحادثة الفردية أو الجماعية -->
+<section id="chatScreen" class="screen-view">
+  <header id="normalChatHeader">
+    <div class="header-info">
+      <button type="button" class="back-nav-btn" onclick="goBackToChatList()" title="العودة إلى قائمة المحادثات" aria-label="رجوع">→</button>
+      <div class="avatar-group" id="chatAvatar">
+        <span id="chatAvatarText">عام</span>
+        <span class="presence-dot-header" id="headerPresenceDot"></span>
+      </div>
+      <div class="header-titles">
+        <div class="chat-header-title-row">
+          <h1 id="appHeaderTitle" onclick="handleHeaderTap()">المجموعة العامة</h1>
+          <span id="chatHeaderMuteIcon" class="header-mute-badge" title="الإشعارات مكتومة">🔇</span>
+        </div>
+        <span id="currentUserSubtitle"></span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" id="startVoiceCallBtn" class="icon-btn voice-call-header-btn" onclick="startVoiceCall()" aria-label="مكالمة صوتية" title="مكالمة صوتية" style="display:none;">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+      </button>
+      <div class="menu-trigger-wrap" id="chatHeaderMenuWrap">
+        <button type="button" class="icon-btn" onclick="toggleChatDropdown(event)" aria-label="خيارات المحادثة" title="خيارات المحادثة" style="padding:6px 9px;display:flex;align-items:center;justify-content:center;">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>
+        </button>
+        <div class="top-dropdown-menu" id="chatDropdownMenu" style="right:auto;left:0;min-width:195px;" onclick="event.stopPropagation()">
+          <button type="button" class="dropdown-item" id="managePrivateGroupMenuBtn" style="display:none;" onclick="closeChatDropdown(); openManagePrivateGroupModal()">
+            <span>إدارة المجموعة</span>
+            <span>👥</span>
+          </button>
+          <button type="button" class="dropdown-item" id="toggleChatPinMenuBtn" onclick="closeChatDropdown(); togglePinForChat(activeTargetId)">
+            <span id="toggleChatPinLabel">تثبيت المحادثة</span>
+            <span id="toggleChatPinEmoji">📌</span>
+          </button>
+          <button type="button" class="dropdown-item" id="toggleChatMuteMenuBtn" onclick="closeChatDropdown(); toggleMuteForChat(activeTargetId)">
+            <span id="toggleChatMuteLabel">كتم الإشعارات</span>
+            <span id="toggleChatMuteEmoji">🔇</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- شريط أدوات تحديد الرسائل المتعددة -->
+  <div id="selectionActionBar" class="selection-header-bar" role="toolbar" aria-label="أدوات تحديد الرسائل">
+    <div class="selection-bar-right">
+      <button type="button" class="selection-close-btn" onclick="exitSelectionMode()" title="إلغاء التحديد" aria-label="إلغاء التحديد">✕</button>
+      <span class="selection-count-label" id="selectionCountLabel">0 محدد</span>
+    </div>
+    <div class="selection-bar-actions">
+      <button type="button" class="selection-tool-btn" id="bulkCopyBtn" style="display:none" onclick="copySelectedMessagesText()" title="نسخ النص">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+        <span>نسخ</span>
+      </button>
+      <button type="button" class="selection-tool-btn" id="bulkForwardBtn" onclick="openBulkForwardModal()" title="إعادة توجيه المحدد">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 17 20 12 15 7"></polyline><path d="M4 18v-2a4 4 0 0 1 4-4h12"></path></svg>
+        <span>إعادة توجيه</span>
+      </button>
+      <button type="button" class="selection-tool-btn danger" id="bulkDeleteBtn" onclick="openBulkDeleteMenu()" title="حذف المحدد">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+        <span>حذف</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- شريط الرسالة المثبتة أعلى المحادثة -->
+  <div id="pinnedMessageBanner" class="pinned-message-banner" role="region" aria-label="رسالة مثبتة" onclick="scrollToPinnedMessage()">
+    <div class="pinned-banner-main">
+      <span class="pinned-banner-icon" aria-hidden="true">📌</span>
+      <div class="pinned-banner-text-wrap">
+        <div class="pinned-banner-label" id="pinnedBannerSender">رسالة مثبتة</div>
+        <div class="pinned-banner-preview" id="pinnedBannerPreview"></div>
+      </div>
+    </div>
+    <button type="button" class="pinned-banner-unpin-btn" onclick="event.stopPropagation(); unpinActiveChatMessage()" title="إلغاء تثبيت الرسالة" aria-label="إلغاء التثبيت">✕</button>
+  </div>
+
+  <!-- منطقة الرسائل -->
+  <main id="chatContainer">
+    <div class="empty-chat">لا توجد رسائل بعد</div>
+  </main>
+
+  <!-- مؤشر رفع الملفات الصوتية والمرئية -->
+  <div id="uploadStatusBar" class="upload-status-bar" role="status" aria-live="polite">
+    <div class="upload-spinner"></div>
+    <span id="uploadStatusText">جاري رفع الملف...</span>
+  </div>
+
+  <!-- إشعار تأكيد النسخ -->
+  <div id="copyFeedbackToast" class="copy-feedback-toast" role="status" aria-live="polite">تم نسخ الرسالة</div>
+
+  <!-- شريط الإدخال -->
+  <footer>
+    <input type="file" id="mediaFileInput" style="display:none" onchange="handleMediaFileSelected(event)">
+    <button type="button" class="media-action-btn" id="attachMediaBtn" onclick="triggerMediaPicker()" title="إرسال صورة أو فيديو أو مستند (حتى 20 ميجابايت)" aria-label="إرفاق ملف">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path></svg>
+    </button>
+    <button type="button" class="media-action-btn" id="voiceRecordBtn" onclick="toggleVoiceRecording()" title="تسجيل رسالة صوتية" aria-label="تسجيل رسالة صوتية">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+    </button>
+    <textarea id="messageInput" rows="1" placeholder="اكتب رسالتك..." onkeydown="handleInputKeydown(event)" oninput="handleTypingInput(this)"></textarea>
+    <button id="sendBtn" onclick="sendMessage()" aria-label="إرسال">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
+    </button>
+  </footer>
+</section>
+
+<!-- نافذة معاينة الصورة بحجم كامل -->
+<div class="modal-overlay" id="imagePreviewModal" onclick="closeImagePreviewModal()">
+  <div class="modal-card wide" style="padding:10px;text-align:center;" onclick="event.stopPropagation()">
+    <img id="fullPreviewImg" src="" alt="معاينة الصورة" style="max-width:100%;max-height:75dvh;border-radius:12px;">
+    <div class="modal-btns">
+      <button class="btn-cancel" style="flex:1" onclick="closeImagePreviewModal()">إغلاق</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة التأكيد العامة -->
+<div class="modal-overlay" id="confirmModal">
+  <div class="modal-card">
+    <p id="modalMessage">هل أنت متأكد؟</p>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeConfirmModal()">إلغاء</button>
+      <button class="btn-confirm" id="modalConfirmBtn">تأكيد</button>
+    </div>
+  </div>
+</div>
+
+<!-- قائمة خيارات حذف الرسالة -->
+<div class="modal-overlay" id="deleteMenuModal" onclick="if(event.target===this) closeDeleteMenuModal()">
+  <div class="modal-card">
+    <div class="modal-title">خيارات حذف الرسالة</div>
+    <div class="delete-options-list" id="deleteOptionsList"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" style="flex:1" onclick="closeDeleteMenuModal()">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة اختيار المستلم لإعادة توجيه الرسالة -->
+<div class="modal-overlay" id="forwardModal" onclick="if(event.target===this) closeForwardModal()">
+  <div class="modal-card">
+    <div class="modal-title">إعادة توجيه إلى...</div>
+    <div class="forward-recipients-list" id="forwardRecipientsList"></div>
+    <div class="error-text" id="forwardError"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" style="flex:1" onclick="closeForwardModal()">إلغاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة رمز المشرف السري -->
+<div class="modal-overlay" id="adminPinModal">
+  <div class="modal-card">
+    <div class="modal-title">صلاحية المشرف</div>
+    <div class="form-group">
+      <input type="password" id="adminPinInput" placeholder="أدخل رمز المشرف" onkeypress="if(event.key==='Enter') submitAdminPin()">
+    </div>
+    <div class="error-text" id="adminPinError"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeAdminPinModal()">إلغاء</button>
+      <button class="btn-accent-sm" style="flex:1" onclick="submitAdminPin()">تفعيل</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة إدارة الأعضاء -->
+<div class="modal-overlay" id="adminPanelModal">
+  <div class="modal-card wide">
+    <div class="modal-title">إدارة الأعضاء والصلاحيات</div>
+
+    <div class="section-label" id="adminFormHeading">إضافة عضو جديد</div>
+    <div class="admin-form-box">
+      <div class="admin-form-grid">
+        <input type="text" id="adminUserName" placeholder="الاسم الكامل">
+        <input type="text" id="adminUserPhone" inputmode="tel" placeholder="رقم الهاتف (المعرّف الأساسي)">
+        <input type="text" id="adminUserPassword" placeholder="كلمة المرور">
+        <select id="adminUserRole">
+          <option value="member">عضو</option>
+          <option value="admin">مشرف</option>
+        </select>
+      </div>
+      <div class="error-text" id="adminFormError"></div>
+      <div class="modal-btns">
+        <button class="btn-accent-sm" id="adminSaveUserBtn" style="flex:1" onclick="saveAdminUser()">حفظ العضو</button>
+        <button class="btn-cancel" id="adminCancelEditBtn" style="display:none" onclick="resetAdminForm()">إلغاء التعديل</button>
+      </div>
+    </div>
+
+    <div class="section-label">الأعضاء المسجلون</div>
+    <div id="adminMembersList"></div>
+
+    <div class="modal-btns">
+      <button class="btn-cancel" style="flex:1" onclick="closeAdminModal()">إغلاق</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة تحديث الملف الشخصي للعضو -->
+<div class="modal-overlay" id="profileModal">
+  <div class="modal-card">
+    <div class="modal-title">إعدادات الحساب</div>
+    <div class="profile-avatar-editor">
+      <div class="profile-avatar-circle" id="profileAvatarPreview">أنا</div>
+      <input type="file" id="profileAvatarFileInput" accept="image/*" style="display:none" onchange="handleAvatarFileSelected(event)">
+      <button type="button" class="profile-avatar-upload-btn" id="changeAvatarBtn" onclick="triggerAvatarPicker()">تغيير الصورة 📷</button>
+    </div>
+    <div class="form-group">
+      <input type="text" id="profilePhoneReadonly" disabled title="رقم الهاتف">
+    </div>
+    <div class="form-group">
+      <input type="text" id="profileNameInput" placeholder="الاسم الجديد">
+    </div>
+    <div class="form-group">
+      <input type="text" id="profileStatusInput" maxlength="60" placeholder="الحالة الشخصية (حتى 60 حرفاً)">
+    </div>
+    <div class="form-group">
+      <input type="password" id="profilePasswordInput" placeholder="كلمة المرور الجديدة (اتركها فارغة للإبقاء عليها)">
+    </div>
+    <div class="error-text" id="profileError"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeProfileModal()">إلغاء</button>
+      <button class="btn-accent-sm" style="flex:1" onclick="saveOwnProfile()">حفظ التغييرات</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة تأكيد تسجيل الخروج بكتابة كلمة "خروج" -->
+<div class="modal-overlay" id="logoutConfirmModal" onclick="if(event.target===this) closeLogoutConfirmModal()">
+  <div class="modal-card">
+    <div class="modal-title" style="color: var(--danger);">تأكيد تسجيل الخروج</div>
+    <p style="margin-bottom: 12px; font-size: 13.5px; color: var(--text-muted);">
+      لتأكيد تسجيل الخروج من حسابك، يرجى كتابة كلمة <strong style="color: var(--text-main);">خروج</strong> في الحقل أدناه:
+    </p>
+    <div class="form-group">
+      <input type="text" id="logoutConfirmInput" placeholder='اكتب "خروج" هنا' oninput="handleLogoutInputCheck()" onkeypress="if(event.key==='Enter' && !document.getElementById('confirmLogoutFinalBtn').disabled) confirmAndLogout()">
+    </div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeLogoutConfirmModal()">إلغاء</button>
+      <button class="btn-confirm" id="confirmLogoutFinalBtn" disabled style="opacity: 0.45; cursor: not-allowed;" onclick="confirmAndLogout()">تأكيد الخروج</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة إضافة حالة جديدة (نص ملون أو صورة أو فيديو قصير) -->
+<div class="modal-overlay" id="storyCreatorModal" onclick="if(event.target===this) closeStoryCreatorModal()">
+  <div class="modal-card">
+    <div class="modal-title">إضافة حالة جديدة (24 ساعة)</div>
+    <div class="story-mode-tabs">
+      <button type="button" class="story-mode-tab active" id="storyTabText" onclick="switchStoryCreatorMode('text')">نص ملون</button>
+      <button type="button" class="story-mode-tab" id="storyTabMedia" onclick="switchStoryCreatorMode('media')">صورة / فيديو</button>
+    </div>
+
+    <div id="storyTextModeWrap">
+      <div class="story-text-preview-box" id="storyTextPreviewBox" style="background-color: #0d9488;">
+        <textarea id="storyTextContentInput" maxlength="240" placeholder="اكتب حالتك هنا..."></textarea>
+      </div>
+      <div class="story-color-swatches" id="storyColorSwatches">
+        <button type="button" class="color-swatch-btn active" style="background:#0d9488" onclick="selectStoryBgColor('#0d9488', this)"></button>
+        <button type="button" class="color-swatch-btn" style="background:#2563eb" onclick="selectStoryBgColor('#2563eb', this)"></button>
+        <button type="button" class="color-swatch-btn" style="background:#7c3aed" onclick="selectStoryBgColor('#7c3aed', this)"></button>
+        <button type="button" class="color-swatch-btn" style="background:#db2777" onclick="selectStoryBgColor('#db2777', this)"></button>
+        <button type="button" class="color-swatch-btn" style="background:#d97706" onclick="selectStoryBgColor('#d97706', this)"></button>
+        <button type="button" class="color-swatch-btn" style="background:#334155" onclick="selectStoryBgColor('#334155', this)"></button>
+      </div>
+    </div>
+
+    <div id="storyMediaModeWrap" style="display:none;">
+      <div class="form-group">
+        <input type="file" id="storyMediaFileInput" accept="image/*,video/*" onchange="previewStoryMediaFile(event)">
+      </div>
+      <div id="storyMediaPreviewBox" style="margin-bottom:10px;text-align:center;display:none;"></div>
+      <div class="form-group">
+        <input type="text" id="storyMediaCaptionInput" maxlength="140" placeholder="إضافة تعليق على الحالة (اختياري)">
+      </div>
+    </div>
+
+    <div class="error-text" id="storyCreatorError"></div>
+    <div class="modal-btns">
+      <button class="btn-cancel" onclick="closeStoryCreatorModal()">إلغاء</button>
+      <button class="btn-accent-sm" id="publishStoryBtn" style="flex:1" onclick="publishStory()">نشر الحالة</button>
+    </div>
+  </div>
+</div>
+
+<!-- عارض الحالات بملء الشاشة -->
+<div class="story-viewer-overlay" id="storyViewerOverlay">
+  <div class="story-viewer-top">
+    <div class="story-progress-bars" id="storyProgressBars"></div>
+    <div class="story-viewer-header">
+      <div class="story-viewer-user">
+        <div class="story-viewer-avatar" id="storyViewerAvatar">؟</div>
+        <div class="story-viewer-meta">
+          <div class="story-viewer-name" id="storyViewerName"></div>
+          <div class="story-viewer-time" id="storyViewerTime"></div>
+        </div>
+      </div>
+      <div class="story-viewer-controls">
+        <button type="button" class="story-ctrl-btn danger" id="storyDeleteBtn" style="display:none" onclick="deleteCurrentViewedStory()">حذف</button>
+        <button type="button" class="story-ctrl-btn" onclick="closeStoryViewer()">✕</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="story-viewer-stage" id="storyViewerStage">
+    <div class="story-tap-zone prev" onclick="prevStoryItem()" title="السابق"></div>
+    <div class="story-tap-zone next" onclick="nextStoryItem()" title="التالي"></div>
+    <div id="storyStageContent" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;"></div>
+  </div>
+
+  <div class="story-viewer-footer">
+    <div class="story-caption-text" id="storyViewerCaption"></div>
+    <button type="button" class="story-views-pill" id="storyViewsPillBtn" style="display:none" onclick="toggleStoryViewersDrawer(event)">
+      <span>👁️ المشاهدات:</span>
+      <strong id="storyViewsCount">0</strong>
+    </button>
+    <div class="story-reply-bar" id="storyReplyBar" style="display:none" onclick="event.stopPropagation()">
+      <div class="story-quick-reactions" id="storyQuickReactions">
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('❤️')" aria-label="أحببت">❤️</button>
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('😂')" aria-label="أضحكني">😂</button>
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('😮')" aria-label="أدهشني">😮</button>
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('😢')" aria-label="أحزنني">😢</button>
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('👏')" aria-label="تصفيق">👏</button>
+        <button type="button" class="story-reaction-btn" onpointerdown="pauseStoryProgress()" onclick="sendStoryQuickReaction('🔥')" aria-label="رائع">🔥</button>
+      </div>
+      <div class="story-reply-input-row">
+        <input type="text" id="storyReplyInput" placeholder="رد على الحالة..." onfocus="pauseStoryProgress()" onblur="resumeStoryProgress()" onkeydown="if(event.key==='Enter'){event.preventDefault();sendStoryReply();}">
+        <button type="button" class="story-reply-send-btn" onclick="sendStoryReply()" aria-label="إرسال الرد">إرسال</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="story-viewers-drawer" id="storyViewersDrawer" onclick="event.stopPropagation()">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <strong style="font-size:14px;color:var(--text-main);">المشاهدون</strong>
+      <button type="button" class="story-ctrl-btn" onclick="toggleStoryViewersDrawer(event)">إغلاق</button>
+    </div>
+    <div id="storyViewersList"></div>
+  </div>
+</div>
+
+<!-- نافذة المكالمة الصوتية الواردة -->
+<div id="incomingCallModal" class="call-modal-overlay" role="dialog" aria-modal="true" aria-label="مكالمة صوتية واردة">
+  <div class="call-modal-card">
+    <div class="call-avatar-ring incoming">
+      <div class="call-avatar-circle" id="incomingCallAvatar">؟</div>
+    </div>
+    <h2 class="call-peer-name" id="incomingCallName">مستخدم</h2>
+    <p class="call-subtitle">مكالمة صوتية واردة...</p>
+    <div class="call-actions-row">
+      <button type="button" class="call-circle-btn accept" onclick="acceptIncomingCall()" aria-label="رد على المكالمة" title="رد">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+      </button>
+      <button type="button" class="call-circle-btn reject" onclick="rejectIncomingCall()" aria-label="رفض المكالمة" title="رفض">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<audio id="ringtoneAudio" src="./ringtone.wav" loop preload="auto" style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;"></audio>
+<audio id="remoteCallAudio" autoplay playsinline style="position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;"></audio>
+
+<!-- شريط المكالمة المصغر العائم -->
+<div id="minimizedCallBar" class="minimized-call-bar" style="display:none;" onclick="expandActiveCall()" role="button" tabindex="0" aria-label="العودة إلى شاشة المكالمة">
+  <div class="minimized-call-info">
+    <span class="minimized-call-pulse-icon" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+    </span>
+    <span class="minimized-call-peer" id="minimizedCallPeerName">مستخدم</span>
+    <span class="minimized-call-timer" id="minimizedCallTimer">00:00</span>
+  </div>
+  <button type="button" class="minimized-call-end-btn" onclick="event.stopPropagation(); endCurrentCall()" aria-label="إنهاء المكالمة" title="إنهاء المكالمة">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+  </button>
+</div>
+
+<!-- شاشة المكالمة الصوتية النشطة / الصادرة -->
+<div id="activeCallOverlay" class="active-call-overlay" role="dialog" aria-modal="true" aria-label="المكالمة الصوتية">
+  <div class="active-call-top">
+    <button type="button" id="minimizeCallBtn" class="call-minimize-btn" onclick="minimizeActiveCall()" aria-label="تصغير المكالمة" title="تصغير">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+    </button>
+    <span class="call-secure-pill">مكالمة صوتية مشفرة</span>
+  </div>
+  <div class="active-call-center">
+    <div class="call-avatar-ring active">
+      <div class="call-avatar-circle large" id="activeCallAvatar">؟</div>
+    </div>
+    <h2 class="call-peer-name large" id="activeCallName">مستخدم</h2>
+    <p class="call-status-text" id="callStatusText">جاري الاتصال...</p>
+  </div>
+  <div class="call-actions-row large">
+    <button type="button" id="toggleCallMuteBtn" class="call-circle-btn mute" onclick="toggleCallMute()" aria-label="كتم الميكروفون" title="كتم الصوت">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+    </button>
+    <button type="button" id="toggleCallSpeakerBtn" class="call-circle-btn speaker" onclick="toggleCallSpeaker()" aria-label="مكبر الصوت" title="مكبر الصوت">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+    </button>
+    <button type="button" class="call-circle-btn reject" onclick="endCurrentCall()" aria-label="إنهاء المكالمة" title="إنهاء المكالمة">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91"></path><line x1="23" y1="1" x2="1" y2="23"></line></svg>
+    </button>
+  </div>
+</div>
+
+<!-- نافذة تفاصيل التفاعلات على الرسالة -->
+<div id="reactionsModal" class="modal-overlay" onclick="closeReactionsModal()">
+  <div class="modal-card" onclick="event.stopPropagation()">
+    <div class="modal-title" id="reactionsModalTitle">التفاعلات</div>
+    <div id="reactionsList" class="reactions-modal-list"></div>
+    <div class="modal-btns">
+      <button type="button" class="btn-secondary" onclick="closeReactionsModal()">إغلاق</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة تفاصيل قراءة الرسالة -->
+<div id="readReceiptsModal" class="modal-overlay" onclick="closeReadReceiptsModal()">
+  <div class="modal-card" onclick="event.stopPropagation()">
+    <div class="modal-title">تمت القراءة بواسطة</div>
+    <div id="readReceiptsList" class="reactions-modal-list"></div>
+    <div class="modal-btns">
+      <button type="button" class="btn-secondary" onclick="closeReadReceiptsModal()">إغلاق</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة إنشاء / إدارة مجموعة خاصة -->
+<div class="modal-overlay" id="privateGroupModal" onclick="if(event.target===this) closePrivateGroupModal()">
+  <div class="modal-card wide" onclick="event.stopPropagation()">
+    <div class="modal-title" id="privateGroupModalTitle">إنشاء مجموعة خاصة</div>
+    <div class="form-group">
+      <input type="text" id="privateGroupNameInput" placeholder="اسم المجموعة الخاصة" maxlength="40">
+    </div>
+    <div style="font-size:12.5px;color:var(--text-muted);margin:6px 0 8px;">اختر الأعضاء المشاركين:</div>
+    <div id="privateGroupMembersChecklist" class="group-members-checklist"></div>
+    <div class="error-text" id="privateGroupError" style="margin-top:8px;"></div>
+    <div class="modal-btns" style="margin-top:14px;">
+      <button type="button" class="btn-secondary" onclick="closePrivateGroupModal()">إلغاء</button>
+      <button type="button" class="btn-danger" id="deletePrivateGroupBtn" style="display:none;" onclick="deletePrivateGroup()">حذف المجموعة</button>
+      <button type="button" class="btn-primary" id="savePrivateGroupBtn" onclick="savePrivateGroup()">إنشاء</button>
+    </div>
+  </div>
+</div>
+
+<!-- نافذة تعليمات تثبيت التطبيق -->
+<div id="iosInstallModal" class="modal-overlay" onclick="closeIosInstallModal()">
+  <div class="modal-card" onclick="event.stopPropagation()">
+    <div class="modal-title" id="installModalTitle">تثبيت التطبيق</div>
+    <p id="installModalDesc">اضغط على زر المشاركة ثم اختر إضافة إلى الصفحة الرئيسية</p>
+    <div class="modal-btns">
+      <button type="button" class="btn-primary" onclick="closeIosInstallModal()">حسناً</button>
+    </div>
+  </div>
+</div>
+
+<script src="config.js"></script>
+<script src="auth.js"></script>
+<script src="chat.js"></script>
+<script src="stories.js"></script>
+<script src="calls.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+    });
+  }
+
+  let deferredInstallPrompt = null;
+
+  function isAppStandalone() {
+    return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  }
+
+  function isIosDevice() {
+    return /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+  }
+
+  function updateInstallAppButton() {
+    const btn = document.getElementById('installAppBtn');
+    if (!btn) return;
+    btn.style.display = isAppStandalone() ? 'none' : 'flex';
+  }
+
+  async function handleInstallAppClick() {
+    if (isAppStandalone()) return;
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      try {
+        await deferredInstallPrompt.userChoice;
+      } catch (e) {}
+      deferredInstallPrompt = null;
+      updateInstallAppButton();
+      return;
+    }
+    const modal = document.getElementById('iosInstallModal');
+    const titleEl = document.getElementById('installModalTitle');
+    const descEl = document.getElementById('installModalDesc');
+    if (titleEl) {
+      titleEl.textContent = isIosDevice() ? 'تثبيت التطبيق على iOS' : 'تثبيت التطبيق';
+    }
+    if (descEl) {
+      descEl.textContent = isIosDevice()
+        ? 'اضغط على زر المشاركة ثم اختر «إضافة إلى الصفحة الرئيسية».'
+        : 'افتح قائمة المتصفح (⋮) ثم اختر «تثبيت التطبيق» أو «الإضافة إلى الشاشة الرئيسية».';
+    }
+    if (modal) modal.style.display = 'flex';
+  }
+
+  function closeIosInstallModal() {
+    const modal = document.getElementById('iosInstallModal');
+    if (modal) modal.style.display = 'none';
+  }
+
+  window.addEventListener('beforeinstallprompt', event => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+    updateInstallAppButton();
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    updateInstallAppButton();
+  });
+
+  document.addEventListener('DOMContentLoaded', updateInstallAppButton);
+  window.handleInstallAppClick = handleInstallAppClick;
+  window.closeIosInstallModal = closeIosInstallModal;
+</script>
+</body>
+</html>
