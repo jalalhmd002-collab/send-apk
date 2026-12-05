@@ -372,12 +372,18 @@ function toggleTopDropdown(event) {
   if (event) event.stopPropagation();
   closeChatDropdown();
   const menu = document.getElementById('topDropdownMenu');
-  if (menu) menu.classList.toggle('open');
+  if (!menu || !currentUser) return;
+  if (menu.open) {
+    closeTopDropdown();
+    return;
+  }
+  document.getElementById('homeMenuBtn').setAttribute('aria-expanded', 'true');
+  menu.showModal();
 }
 
 function closeTopDropdown() {
   const menu = document.getElementById('topDropdownMenu');
-  if (menu) menu.classList.remove('open');
+  if (menu?.open) menu.close();
 }
 
 function toggleChatDropdown(event) {
@@ -434,7 +440,6 @@ function toggleMessageDropdown(event, msgIdStr) {
 }
 
 document.addEventListener('click', () => {
-  closeTopDropdown();
   closeChatDropdown();
   closeAllMessageDropdowns();
 });
@@ -457,10 +462,21 @@ async function syncAll() {
   ]);
   if (!currentUser || isLoggingOut || session !== messageSession) return;
 
-  if (!membersRes.error && Array.isArray(membersRes.data) && membersRes.data.length > 0) {
+  if (!membersRes.error && Array.isArray(membersRes.data)) {
     members = membersRes.data;
     const myNormPhone = normalizePhone(currentUser.phone);
-    const freshMe = members.find(m => normalizePhone(m.phone) === myNormPhone);
+    let freshMe = members.find(m => normalizePhone(m.phone) === myNormPhone);
+    // A directory response can be paginated, so only end a session after checking its own row.
+    if (!freshMe && !(memberRequestPending && normalizePhone(editingPhoneTarget) === myNormPhone)) {
+      const { data, error } = await supabaseClient.from('members').select('*').eq('phone', myNormPhone).maybeSingle();
+      if (!currentUser || isLoggingOut || session !== messageSession || normalizePhone(currentUser.phone) !== myNormPhone) return;
+      if (!error && !data) {
+        await logoutUser();
+        document.getElementById('loginError').textContent = 'هذا الحساب لم يعد مسجلاً';
+        return;
+      }
+      freshMe = data;
+    }
     if (freshMe && freshMe.is_suspended === true) {
       await logoutUser();
       document.getElementById('loginError').textContent = 'تم إيقاف حسابك';
@@ -498,9 +514,7 @@ async function syncAll() {
   renderMessages();
   await markActiveChatMessagesRead();
 
-  if (document.getElementById('adminPanelModal').style.display === 'flex') {
-    renderAdminMembersList();
-  }
+  refreshMembersModal();
 }
 
 async function startRealtimeAndPresence() {
@@ -705,20 +719,16 @@ function handleTypingInput(el) {
 // تحديث الواجهة والقوائم
 // ==========================================
 function updateUserHeaderUI() {
-  const adminBtn = document.getElementById('adminPanelBtn');
-  if (adminBtn) {
-    adminBtn.style.display = currentUser && currentUser.role === 'admin' ? 'flex' : 'none';
-  }
-
   const homeAvatar = document.getElementById('homeUserAvatar');
+  const drawerAvatar = document.getElementById('drawerUserAvatar');
   const dropName = document.getElementById('dropdownUserName');
   const dropPhone = document.getElementById('dropdownUserPhone');
   const homeOnlineSummary = document.getElementById('homeOnlineSummary');
 
   if (currentUser) {
-    if (homeAvatar) {
-      homeAvatar.innerHTML = renderAvatarInnerHtml(currentUser, currentUser.name);
-    }
+    const avatar = renderAvatarInnerHtml(currentUser, currentUser.name);
+    if (homeAvatar) homeAvatar.innerHTML = avatar;
+    if (drawerAvatar) drawerAvatar.innerHTML = avatar;
     if (dropName) dropName.textContent = currentUser.name;
     if (dropPhone) dropPhone.textContent = currentUser.phone;
   }
@@ -874,9 +884,6 @@ async function selectTarget(targetPhone) {
   exitSelectionMode();
   setActiveChatTarget(targetPhone);
   switchScreenView('CHAT');
-  if (history.state?.view !== 'CHAT' || history.state?.target !== targetPhone) {
-    history.pushState({ view: 'CHAT', target: targetPhone }, '');
-  }
   stopTitleFlash();
   updateUserHeaderUI();
   renderDirectory();
@@ -1505,6 +1512,59 @@ function updateExistingRowDynamicState(row, msg, isMe, isSelected) {
   }
 }
 
+const documentBadges = {
+  word: {
+    label: 'W',
+    width: 16,
+    detail: '<path d="M11 10h7m-7 3.5h13"/>'
+  },
+  text: {
+    label: 'TXT',
+    width: 21,
+    detail: '<path d="M11 9.5h6m-6 3h13m-13 3h13"/>'
+  },
+  pdf: {
+    label: 'PDF',
+    width: 21,
+    detail: '<path d="M12 15c3-1 5-4 5-6 0-1.5-2-1.5-2-.1 0 3 3.5 5.8 7 5.8"/>'
+  },
+  excel: {
+    label: 'X',
+    width: 15,
+    detail: '<path d="M11 10h13v13H11zm0 4.3h13m-13 4.4h13m-8.7-8.7v13m4.4-13v13"/>'
+  },
+  fallback: {
+    label: '',
+    detail: '<path d="M11 13h13m-13 4h13m-13 4h9"/>'
+  }
+};
+
+const documentBadgeTypes = new Map([
+  ['doc', 'word'],
+  ['docx', 'word'],
+  ['txt', 'text'],
+  ['pdf', 'pdf'],
+  ['xls', 'excel'],
+  ['xlsx', 'excel']
+]);
+
+function renderDocumentBadge(ext) {
+  const type = documentBadgeTypes.get(ext.toLowerCase()) || 'fallback';
+  const { label, width, detail } = documentBadges[type];
+  return `
+    <div class="msg-doc-icon msg-doc-icon--${type}">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <path d="M9 2h11l7 7v19H9a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"
+              fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
+        <path d="M20 2v7h7" fill="currentColor" fill-opacity=".23" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
+        <g fill="none" stroke="currentColor" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round">${detail}</g>
+        ${label ? `<rect x="2" y="17" width="${width}" height="11" rx="2.5" fill="currentColor"/>
+        <text class="msg-doc-badge-letter" x="${2 + width / 2}" y="24.9" text-anchor="middle">${label}</text>` : ''}
+      </svg>
+    </div>
+  `;
+}
+
 function createMessageRowElement(msg, isAdmin, isPublicGroup) {
   const msgIdStr = String(msg.id);
   const isMe = currentUser && msg.sender_phone === currentUser.phone;
@@ -1573,19 +1633,19 @@ function createMessageRowElement(msg, isAdmin, isPublicGroup) {
       mediaWrap.appendChild(aud);
     } else {
       const fileName = msg.media_name || 'مستند مرفق';
-      const ext = fileName.includes('.') ? fileName.split('.').pop() : 'FILE';
+      const dot = fileName.lastIndexOf('.');
+      const ext = dot > 0 ? fileName.slice(dot + 1) : '';
+      bubble.classList.add('msg-bubble--document');
       mediaWrap.innerHTML = `
         <div class="msg-doc-card">
-          <div class="msg-doc-icon">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
-          </div>
+          ${renderDocumentBadge(ext)}
           <div class="msg-doc-info">
-            <div class="msg-doc-name" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</div>
-            <div class="msg-doc-ext">${escapeHtml(ext)}</div>
+            <div class="msg-doc-name" dir="auto" title="${escapeHtml(fileName)}">${escapeHtml(fileName)}</div>
+            <div class="msg-doc-ext">${escapeHtml(ext || 'FILE')}</div>
           </div>
           <a class="msg-doc-action" href="${escapeHtml(msg.media_url)}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(fileName)}">فتح</a>
         </div>
-      `;
+      `.trim();
     }
     bubble.appendChild(mediaWrap);
   }
@@ -2012,55 +2072,63 @@ window.openReadReceiptsModal = openReadReceiptsModal;
 window.closeReadReceiptsModal = closeReadReceiptsModal;
 
 let isHistoryGuardInitialized = false;
+let isLeavingThroughHistory = false;
+
+function getAndroidApp() {
+  const capacitor = window.Capacitor;
+  return capacitor?.getPlatform?.() === 'android' ? capacitor.Plugins?.App : null;
+}
 
 function initAppHistoryGuard() {
   if (isHistoryGuardInitialized) return;
   isHistoryGuardInitialized = true;
-  history.replaceState({ view: 'HOME' }, '');
-  history.pushState({ view: 'HOME' }, '');
+  if (history.state?.tawasolBack !== 'active') {
+    // The base entry catches browser Back without adding an entry for every chat or modal.
+    const canReturnFromApp = history.state?.canReturnFromApp ?? history.length > 1;
+    history.replaceState({ tawasolBack: 'base', canReturnFromApp }, '');
+    history.pushState({ tawasolBack: 'active', canReturnFromApp }, '');
+  }
+
+  const App = getAndroidApp();
+  if (App?.addListener) {
+    App.addListener('backButton', handleAppBack).catch(error => {
+      console.warn('[Navigation] Could not register Android Back:', error);
+    });
+  }
 }
 
 function closeTopMostOverlayOrModal() {
-  const activeCallOverlay = document.getElementById('activeCallOverlay');
-  if (activeCallOverlay && activeCallOverlay.classList.contains('open')) {
-    if (typeof minimizeActiveCall === 'function') minimizeActiveCall();
+  if (document.getElementById('appExitDialog').open) {
+    closeAppExitDialog();
     return true;
   }
-
-  const storyViewer = document.getElementById('storyViewerOverlay');
-  if (storyViewer && (storyViewer.classList.contains('open') || getComputedStyle(storyViewer).display !== 'none')) {
-    if (typeof closeStoryViewer === 'function') closeStoryViewer();
+  if (document.getElementById('adminPanelModal').open) {
+    backMembersModal();
     return true;
   }
-
-  const topDrop = document.getElementById('topDropdownMenu');
-  const chatDrop = document.getElementById('chatDropdownMenu');
-  const msgDropsOpen = document.querySelector('.msg-bubble-dropdown.open');
-  if (
-    (topDrop && topDrop.classList.contains('open')) ||
-    (chatDrop && chatDrop.classList.contains('open')) ||
-    msgDropsOpen
-  ) {
+  if (document.getElementById('topDropdownMenu').open) {
     closeTopDropdown();
-    closeChatDropdown();
-    closeAllMessageDropdowns();
     return true;
   }
 
   const modalCloseHandlers = [
-    ['imagePreviewModal', () => typeof closeImagePreviewModal === 'function' && closeImagePreviewModal()],
+    ['incomingCallModal', rejectIncomingCall],
+    ['storyViewersDrawer', toggleStoryViewersDrawer],
+    ['storyViewerOverlay', closeStoryViewer],
+    ['activeCallOverlay', minimizeActiveCall],
+    ['confirmModal', closeConfirmModal],
+    ['imagePreviewModal', closeImagePreviewModal],
     ['reactionsModal', closeReactionsModal],
     ['readReceiptsModal', closeReadReceiptsModal],
-    ['iosInstallModal', () => typeof closeIosInstallModal === 'function' && closeIosInstallModal()],
+    ['iosInstallModal', closeIosInstallModal],
     ['privateGroupModal', closePrivateGroupModal],
     ['deleteMenuModal', closeDeleteMenuModal],
     ['forwardModal', closeForwardModal],
-    ['storyCreatorModal', () => typeof closeStoryCreatorModal === 'function' && closeStoryCreatorModal()],
-    ['profileModal', () => typeof closeProfileModal === 'function' && closeProfileModal()],
-    ['adminPanelModal', () => typeof closeAdminModal === 'function' && closeAdminModal()],
-    ['adminPinModal', () => typeof closeAdminPinModal === 'function' && closeAdminPinModal()],
-    ['logoutConfirmModal', () => typeof closeLogoutConfirmModal === 'function' && closeLogoutConfirmModal()],
-    ['confirmModal', closeConfirmModal]
+    ['storyCreatorModal', closeStoryCreatorModal],
+    ['profileModal', closeProfileModal],
+    ['adminPinModal', closeAdminPinModal],
+    ['logoutConfirmModal', closeLogoutConfirmModal],
+    ['chatDropdownMenu', closeChatDropdown]
   ];
 
   for (const [id, closeFn] of modalCloseHandlers) {
@@ -2071,6 +2139,11 @@ function closeTopMostOverlayOrModal() {
     }
   }
 
+  if (document.querySelector('.msg-bubble-dropdown.open')) {
+    closeAllMessageDropdowns();
+    return true;
+  }
+
   if (isSelectionMode) {
     exitSelectionMode();
     return true;
@@ -2079,26 +2152,66 @@ function closeTopMostOverlayOrModal() {
   return false;
 }
 
-window.addEventListener('popstate', () => {
-  if (!currentUser) {
-    history.pushState({ view: 'LOGIN' }, '');
-    return;
-  }
-
-  if (closeTopMostOverlayOrModal()) {
-    history.pushState({ view: activeView }, '');
-    return;
-  }
-
-  if (activeView === 'CHAT') {
+function handleAppBack() {
+  if (closeTopMostOverlayOrModal()) return;
+  if (currentUser && activeView === 'CHAT') {
     goBackToChatList();
     return;
   }
+  document.getElementById('appExitError').hidden = true;
+  document.getElementById('appExitDialog').showModal();
+}
 
-  history.pushState({ view: 'HOME' }, '');
-  openConfirmModal('هل تريد الخروج من التطبيق؟', () => {
+function closeAppExitDialog() {
+  if (!document.getElementById('appExitConfirmBtn').disabled) {
+    document.getElementById('appExitDialog').close();
+  }
+}
+
+async function confirmAppExit() {
+  const dialog = document.getElementById('appExitDialog');
+  const button = document.getElementById('appExitConfirmBtn');
+  if (!dialog.open || button.disabled) return;
+
+  const App = getAndroidApp();
+  if (App?.exitApp) {
+    const errorText = document.getElementById('appExitError');
+    errorText.hidden = true;
+    button.disabled = true;
+    try {
+      await App.exitApp();
+      dialog.close();
+    } catch (error) {
+      console.warn('[Navigation] Could not exit Android app:', error);
+      errorText.textContent = 'تعذر الخروج من التطبيق. حاول مرة أخرى.';
+      errorText.hidden = false;
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
+
+  dialog.close();
+  if (history.state?.canReturnFromApp) {
+    isLeavingThroughHistory = true;
     history.go(-2);
-  });
+  } else {
+    window.location.replace('about:blank');
+  }
+}
+
+window.addEventListener('popstate', event => {
+  if (isLeavingThroughHistory || event.state?.tawasolBack !== 'base') return;
+  history.pushState({ ...event.state, tawasolBack: 'active' }, '');
+  handleAppBack();
+});
+
+window.addEventListener('pageshow', () => {
+  if (!isLeavingThroughHistory) return;
+  isLeavingThroughHistory = false;
+  if (history.state?.tawasolBack === 'base') {
+    history.pushState({ ...history.state, tawasolBack: 'active' }, '');
+  }
 });
 
 window.addEventListener('online', () => {

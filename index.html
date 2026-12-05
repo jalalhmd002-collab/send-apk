@@ -48,50 +48,15 @@
   <header>
     <div class="header-info">
       <div class="menu-trigger-wrap" id="homeMenuWrap">
-        <button type="button" class="user-menu-btn" onclick="toggleTopDropdown(event)" aria-label="قائمة الحساب والإعدادات">
+        <button type="button" class="user-menu-btn" id="homeMenuBtn" onclick="toggleTopDropdown(event)" aria-label="قائمة الحساب والإعدادات" aria-haspopup="dialog" aria-controls="topDropdownMenu" aria-expanded="false">
           <span class="user-menu-avatar" id="homeUserAvatar">أنا</span>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"></circle><circle cx="12" cy="5" r="1"></circle><circle cx="12" cy="19" r="1"></circle></svg>
         </button>
-        <div class="top-dropdown-menu" id="topDropdownMenu" onclick="event.stopPropagation()">
-          <div class="dropdown-user-header">
-            <div class="dropdown-user-name" id="dropdownUserName"></div>
-            <div class="dropdown-user-phone" id="dropdownUserPhone"></div>
-          </div>
-          <button type="button" class="dropdown-item notif-item" id="enableNotifBtn" onclick="closeTopDropdown(); enableNotificationsAndAudio()">
-            <span>تفعيل التنبيهات 🔔</span>
-          </button>
-          <button type="button" class="dropdown-item admin-only" id="adminPanelBtn" onclick="closeTopDropdown(); openAdminModal()">
-            <span>إدارة</span>
-            <span>🛡️</span>
-          </button>
-          <button type="button" class="dropdown-item" id="profileBtn" onclick="closeTopDropdown(); openProfileModal()">
-            <span>حسابي</span>
-            <span>👤</span>
-          </button>
-          <button type="button" class="dropdown-item" id="refreshBtn" onclick="closeTopDropdown(); syncAll()">
-            <span>تحديث</span>
-            <span>🔄</span>
-          </button>
-          <button type="button" class="dropdown-item" id="installAppBtn" style="display:none;" onclick="closeTopDropdown(); handleInstallAppClick()">
-            <span>تثبيت التطبيق 📲</span>
-          </button>
-          <div class="dropdown-divider"></div>
-          <button type="button" class="dropdown-item logout-item" id="dropdownLogoutBtn" onclick="closeTopDropdown(); openLogoutConfirmModal()">
-            <span>تسجيل الخروج</span>
-            <span>🚪</span>
-          </button>
-        </div>
       </div>
       <div class="header-titles">
         <h1 id="homeHeaderTitle" onclick="handleHeaderTap()">مجموعة التواصل الخاصة</h1>
         <span id="homeOnlineSummary">المحادثات</span>
       </div>
-    </div>
-    <div class="header-actions">
-      <button type="button" id="createPrivateGroupBtn" class="icon-btn" onclick="openPrivateGroupModal()" title="إنشاء مجموعة خاصة" aria-label="إنشاء مجموعة خاصة" style="display:flex;align-items:center;gap:4px;font-size:12.5px;padding:6px 10px;">
-        <span>➕</span>
-        <span>مجموعة</span>
-      </button>
     </div>
   </header>
 
@@ -100,6 +65,37 @@
 
   <div id="homeChatList" aria-label="قائمة المحادثات"></div>
 </section>
+
+<dialog class="account-drawer" id="topDropdownMenu" aria-label="قائمة الحساب والإعدادات" onclick="if(event.target===this) closeTopDropdown()" onclose="document.getElementById('homeMenuBtn').setAttribute('aria-expanded','false')">
+  <div class="account-drawer-body">
+    <div class="account-drawer-header">
+      <div class="account-drawer-identity">
+        <span class="user-menu-avatar" id="drawerUserAvatar" aria-hidden="true"></span>
+        <div class="account-drawer-user">
+          <div class="dropdown-user-name" id="dropdownUserName"></div>
+          <div class="dropdown-user-phone" id="dropdownUserPhone"></div>
+        </div>
+      </div>
+      <button type="button" class="sheet-close-btn" onclick="closeTopDropdown()" aria-label="إغلاق القائمة" autofocus>×</button>
+    </div>
+    <div class="account-drawer-actions">
+      <button type="button" id="createPrivateGroupBtn" class="dropdown-item account-primary-action" onclick="closeTopDropdown(); openPrivateGroupModal()">
+        <span aria-hidden="true">+</span> مجموعة
+      </button>
+      <button type="button" id="membersMenuBtn" class="dropdown-item account-primary-action" onclick="closeTopDropdown(); openAdminModal()">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></svg>
+        الأعضاء
+      </button>
+      <button type="button" class="dropdown-item" id="profileBtn" onclick="closeTopDropdown(); openProfileModal()">حسابي</button>
+      <button type="button" class="dropdown-item notif-item" id="enableNotifBtn" onclick="closeTopDropdown(); enableNotificationsAndAudio()">
+        <span>تفعيل التنبيهات 🔔</span>
+      </button>
+      <button type="button" class="dropdown-item" id="refreshBtn" onclick="closeTopDropdown(); syncAll()">تحديث</button>
+      <button type="button" class="dropdown-item" id="installAppBtn" style="display:none;" onclick="closeTopDropdown(); handleInstallAppClick()">تثبيت التطبيق</button>
+    </div>
+    <button type="button" class="dropdown-item logout-item account-logout" id="dropdownLogoutBtn" onclick="closeTopDropdown(); openLogoutConfirmModal()">تسجيل الخروج</button>
+  </div>
+</dialog>
 
 <!-- 2. شاشة المحادثة الفردية أو الجماعية -->
 <section id="chatScreen" class="screen-view">
@@ -229,6 +225,17 @@
   </div>
 </div>
 
+<dialog class="app-exit-dialog" id="appExitDialog" aria-labelledby="appExitPrompt" onclick="if(event.target===this) closeAppExitDialog()" oncancel="event.preventDefault(); closeAppExitDialog()">
+  <div class="app-exit-card">
+    <h2 class="modal-title" id="appExitPrompt">هل تريد الخروج من التطبيق؟</h2>
+    <div class="error-text" id="appExitError" role="alert" hidden></div>
+    <div class="modal-btns">
+      <button type="button" class="btn-cancel" onclick="closeAppExitDialog()" autofocus>إلغاء</button>
+      <button type="button" class="btn-confirm" id="appExitConfirmBtn" onclick="confirmAppExit()">نعم، خروج</button>
+    </div>
+  </div>
+</dialog>
+
 <!-- قائمة خيارات حذف الرسالة -->
 <div class="modal-overlay" id="deleteMenuModal" onclick="if(event.target===this) closeDeleteMenuModal()">
   <div class="modal-card">
@@ -267,37 +274,84 @@
   </div>
 </div>
 
-<!-- نافذة إدارة الأعضاء -->
-<div class="modal-overlay" id="adminPanelModal">
-  <div class="modal-card wide">
-    <div class="modal-title">إدارة الأعضاء والصلاحيات</div>
-
-    <div class="section-label" id="adminFormHeading">إضافة عضو جديد</div>
-    <div class="admin-form-box">
-      <div class="admin-form-grid">
-        <input type="text" id="adminUserName" placeholder="الاسم الكامل">
-        <input type="text" id="adminUserPhone" inputmode="tel" placeholder="رقم الهاتف (المعرّف الأساسي)">
-        <input type="text" id="adminUserPassword" placeholder="كلمة المرور">
-        <select id="adminUserRole">
-          <option value="member">عضو</option>
-          <option value="admin">مشرف</option>
-        </select>
+<dialog class="members-dialog" id="adminPanelModal" aria-labelledby="membersListHeading" onclick="if(event.target===this) closeAdminModal()" oncancel="event.preventDefault(); backMembersModal()">
+  <section class="member-card-panel" data-members-view="list">
+    <div class="member-card-heading">
+      <div>
+        <h2 id="membersListHeading" tabindex="-1">الأعضاء المسجلون</h2>
+        <span id="membersCount" class="member-card-caption"></span>
       </div>
-      <div class="error-text" id="adminFormError"></div>
-      <div class="modal-btns">
-        <button class="btn-accent-sm" id="adminSaveUserBtn" style="flex:1" onclick="saveAdminUser()">حفظ العضو</button>
-        <button class="btn-cancel" id="adminCancelEditBtn" style="display:none" onclick="resetAdminForm()">إلغاء التعديل</button>
-      </div>
+      <button type="button" class="sheet-close-btn" onclick="closeAdminModal()" aria-label="إغلاق قائمة الأعضاء">×</button>
     </div>
-
-    <div class="section-label">الأعضاء المسجلون</div>
+    <button type="button" class="btn-accent-sm member-add-btn" id="adminAddMemberBtn" onclick="openAddMemberForm()" hidden><span aria-hidden="true">+</span> إضافة عضو</button>
     <div id="adminMembersList"></div>
+    <nav id="membersPagination" class="members-pagination" aria-label="صفحات الأعضاء" hidden>
+      <button type="button" class="sheet-close-btn" id="membersPrevPage" onclick="changeMembersPage(-1)" aria-label="الصفحة السابقة">›</button>
+      <span id="membersPageIndicator" aria-live="polite"></span>
+      <button type="button" class="sheet-close-btn" id="membersNextPage" onclick="changeMembersPage(1)" aria-label="الصفحة التالية">‹</button>
+    </nav>
+  </section>
 
-    <div class="modal-btns">
-      <button class="btn-cancel" style="flex:1" onclick="closeAdminModal()">إغلاق</button>
+  <section class="member-card-panel" data-members-view="detail" hidden>
+    <div class="member-card-heading">
+      <h2 id="memberDetailHeading" tabindex="-1">بيانات العضو</h2>
+      <button type="button" class="sheet-close-btn" onclick="backMembersModal()" aria-label="العودة إلى قائمة الأعضاء">→</button>
     </div>
-  </div>
-</div>
+    <div class="member-detail-profile">
+      <div class="admin-member-avatar member-detail-avatar" id="memberDetailAvatar" aria-hidden="true"></div>
+      <div class="member-detail-info">
+        <h3 id="memberDetailName"></h3>
+        <div class="member-phone" id="memberDetailPhone" dir="ltr"></div>
+        <div class="member-detail-badges" id="memberDetailBadges"></div>
+      </div>
+    </div>
+    <div class="member-detail-status" id="memberDetailStatus" hidden></div>
+    <div class="member-detail-actions" id="memberDetailActions" hidden>
+      <button type="button" class="btn-accent-sm" id="memberEditBtn" onclick="startEditMember()">تعديل</button>
+      <button type="button" class="btn-cancel" id="memberSuspendBtn" onclick="confirmMemberAction('suspend')">إيقاف الحساب</button>
+      <button type="button" class="member-delete-btn" id="memberDeleteBtn" onclick="confirmMemberAction('delete')">حذف</button>
+    </div>
+    <div class="member-action-confirm" id="memberActionConfirm" hidden>
+      <p id="memberActionPrompt"></p>
+      <div class="member-detail-actions">
+        <button type="button" class="btn-cancel" id="memberActionCancelBtn" onclick="cancelMemberAction()">إلغاء</button>
+        <button type="button" class="btn-confirm" id="memberActionConfirmBtn" onclick="saveMemberAction()">تأكيد</button>
+      </div>
+    </div>
+    <div class="member-card-error" id="memberDetailError" role="alert"></div>
+  </section>
+
+  <section class="member-card-panel" data-members-view="form" hidden>
+    <div class="member-card-heading">
+      <h2 id="adminFormHeading" tabindex="-1">إضافة عضو</h2>
+      <button type="button" class="sheet-close-btn" onclick="backMembersModal()" aria-label="العودة إلى الشاشة السابقة">→</button>
+    </div>
+    <form id="adminMemberForm" onsubmit="event.preventDefault(); saveAdminUser()">
+      <div class="admin-form-grid">
+        <label for="adminUserName">الاسم الكامل
+          <input type="text" id="adminUserName" required>
+        </label>
+        <label for="adminUserPhone">رقم الهاتف
+          <input type="tel" id="adminUserPhone" dir="ltr" required>
+        </label>
+        <label for="adminUserPassword"><span id="adminPasswordLabel">كلمة المرور</span>
+          <input type="password" id="adminUserPassword" autocomplete="new-password" required>
+        </label>
+        <label for="adminUserRole">الصلاحية
+          <select id="adminUserRole">
+            <option value="member">عضو</option>
+            <option value="admin">مشرف</option>
+          </select>
+        </label>
+      </div>
+      <div class="member-card-error" id="adminFormError" role="alert"></div>
+      <div class="modal-btns">
+        <button class="btn-cancel" id="adminCancelEditBtn" type="button" onclick="backMembersModal()">إلغاء</button>
+        <button class="btn-accent-sm" id="adminSaveUserBtn" type="submit">حفظ العضو</button>
+      </div>
+    </form>
+  </section>
+</dialog>
 
 <!-- نافذة تحديث الملف الشخصي للعضو -->
 <div class="modal-overlay" id="profileModal">

@@ -103,7 +103,6 @@ async function handleLogin() {
     passInput.value = '';
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');
-    if (typeof initAppHistoryGuard === 'function') initAppHistoryGuard();
 
     ensureAudioContext();
     requestBrowserNotificationPermission();
@@ -248,181 +247,323 @@ async function submitAdminPin() {
 // ==========================================
 // إدارة الأعضاء
 // ==========================================
+let membersView = "list";
+let membersPage = 0;
+let selectedMemberPhone = null;
+let pendingMemberAction = null;
+let memberRequestPending = false;
+
+function canManageMembers() {
+  return currentUser?.role === "admin" && !isLoggingOut;
+}
+
+function getSelectedMember() {
+  return members.find(member => member.phone === selectedMemberPhone);
+}
+
 function openAdminModal() {
-  if (!currentUser || currentUser.role !== 'admin') return;
-  resetAdminForm();
-  renderAdminMembersList();
-  document.getElementById('adminPanelModal').style.display = 'flex';
+  if (!currentUser) return;
+  membersPage = 0;
+  const modal = document.getElementById("adminPanelModal");
+  showMembersView("list");
+  if (!modal.open) modal.showModal();
+  document.getElementById("membersListHeading").focus();
 }
 
 function closeAdminModal() {
+  if (memberRequestPending && currentUser) return;
+  const modal = document.getElementById("adminPanelModal");
+  if (modal.open) modal.close();
+  selectedMemberPhone = null;
+  pendingMemberAction = null;
   resetAdminForm();
-  document.getElementById('adminPanelModal').style.display = 'none';
+}
+
+function showMembersView(view) {
+  const modal = document.getElementById("adminPanelModal");
+  const headingId = { list: "membersListHeading", detail: "memberDetailHeading", form: "adminFormHeading" }[view];
+  membersView = view;
+  for (const panel of modal.querySelectorAll("[data-members-view]")) {
+    panel.hidden = panel.dataset.membersView !== view;
+  }
+  if (view === "list") renderAdminMembersList();
+  modal.setAttribute("aria-labelledby", headingId);
+  if (view === "form") updateMemberFormViewport();
+  document.getElementById(headingId).focus();
+}
+
+function updateMemberFormViewport() {
+  const viewport = window.visualViewport;
+  if (membersView !== "form" || !viewport) return;
+  const modal = document.getElementById("adminPanelModal");
+  modal.style.setProperty("--member-viewport-height", `${viewport.height}px`);
+  modal.style.setProperty("--member-viewport-top", `${viewport.offsetTop}px`);
+}
+
+function backMembersModal() {
+  if (memberRequestPending) return;
+  if (membersView === "list") {
+    closeAdminModal();
+  } else if (pendingMemberAction) {
+    cancelMemberAction();
+  } else if (membersView === "form" && editingPhoneTarget && getSelectedMember()) {
+    resetAdminForm();
+    showMembersView("detail");
+  } else {
+    resetAdminForm();
+    showMembersView("list");
+    const list = document.getElementById("adminMembersList");
+    Array.from(list.querySelectorAll("button")).find(button => button.dataset.phone === selectedMemberPhone)?.focus();
+  }
 }
 
 function resetAdminForm() {
   editingPhoneTarget = null;
-  document.getElementById('adminFormHeading').textContent = 'إضافة عضو جديد';
-  document.getElementById('adminUserName').value = '';
-  document.getElementById('adminUserPhone').value = '';
-  document.getElementById('adminUserPassword').value = '';
-  document.getElementById('adminUserRole').value = 'member';
-  document.getElementById('adminFormError').textContent = '';
-  document.getElementById('adminSaveUserBtn').textContent = 'حفظ العضو';
-  document.getElementById('adminCancelEditBtn').style.display = 'none';
+  document.getElementById("adminMemberForm").reset();
+  document.getElementById("adminFormError").textContent = "";
 }
 
-function startEditMember(member) {
-  if (!currentUser || currentUser.role !== 'admin') return;
+function openAddMemberForm() {
+  if (!canManageMembers() || memberRequestPending) return;
+  resetAdminForm();
+  document.getElementById("adminFormHeading").textContent = "إضافة عضو";
+  document.getElementById("adminPasswordLabel").textContent = "كلمة المرور";
+  document.getElementById("adminUserPassword").required = true;
+  document.getElementById("adminSaveUserBtn").textContent = "حفظ العضو";
+  showMembersView("form");
+}
+
+function openMemberDetail(member) {
+  selectedMemberPhone = member.phone;
+  pendingMemberAction = null;
+  document.getElementById("memberDetailError").textContent = "";
+  document.getElementById("memberActionConfirm").hidden = true;
+  renderMemberDetail(member);
+  showMembersView("detail");
+}
+
+function renderMemberDetail(member) {
+  document.getElementById("memberDetailAvatar").innerHTML = renderAvatarInnerHtml(member, member.name);
+  document.getElementById("memberDetailName").textContent = member.name;
+  document.getElementById("memberDetailPhone").textContent = member.phone;
+  document.getElementById("memberDetailBadges").innerHTML = memberBadgesHtml(member, true);
+  const status = document.getElementById("memberDetailStatus");
+  status.textContent = member.status_text?.trim() || "";
+  status.hidden = !status.textContent;
+  const isSelf = normalizePhone(member.phone) === normalizePhone(currentUser?.phone);
+  document.getElementById("memberDetailActions").hidden = !canManageMembers() || Boolean(pendingMemberAction);
+  document.getElementById("memberSuspendBtn").hidden = isSelf;
+  document.getElementById("memberSuspendBtn").textContent = member.is_suspended ? "إعادة تفعيل" : "إيقاف الحساب";
+  const deleteButton = document.getElementById("memberDeleteBtn");
+  deleteButton.disabled = isSelf;
+  deleteButton.title = isSelf ? "لا يمكنك حذف حسابك الحالي" : "";
+}
+
+function startEditMember() {
+  const member = getSelectedMember();
+  if (!canManageMembers() || !member || memberRequestPending) return;
+  resetAdminForm();
   editingPhoneTarget = member.phone;
-  document.getElementById('adminFormHeading').textContent = `تعديل بيانات: ${member.name}`;
-  document.getElementById('adminUserName').value = member.name || '';
-  document.getElementById('adminUserPhone').value = member.phone || '';
-  document.getElementById('adminUserPassword').value = member.password || '';
-  document.getElementById('adminUserRole').value = member.role || 'member';
-  document.getElementById('adminFormError').textContent = '';
-  document.getElementById('adminSaveUserBtn').textContent = 'تحديث البيانات';
-  document.getElementById('adminCancelEditBtn').style.display = 'inline-block';
+  document.getElementById("adminFormHeading").textContent = "تعديل بيانات العضو";
+  document.getElementById("adminUserName").value = member.name || "";
+  document.getElementById("adminUserPhone").value = member.phone || "";
+  document.getElementById("adminUserRole").value = member.role || "member";
+  document.getElementById("adminPasswordLabel").textContent = "كلمة مرور جديدة (اختياري)";
+  document.getElementById("adminUserPassword").required = false;
+  document.getElementById("adminSaveUserBtn").textContent = "حفظ التعديلات";
+  showMembersView("form");
 }
 
 async function saveAdminUser() {
-  if (!currentUser || currentUser.role !== 'admin') return;
-  const name = document.getElementById('adminUserName').value.trim();
-  const phone = normalizePhone(document.getElementById('adminUserPhone').value);
-  const password = document.getElementById('adminUserPassword').value.trim();
-  const role = document.getElementById('adminUserRole').value;
-  const errEl = document.getElementById('adminFormError');
+  if (!canManageMembers() || membersView !== "form" || memberRequestPending) return;
+  const name = document.getElementById("adminUserName").value.trim();
+  const phone = normalizePhone(document.getElementById("adminUserPhone").value);
+  const password = document.getElementById("adminUserPassword").value.trim();
+  const role = document.getElementById("adminUserRole").value;
+  const errEl = document.getElementById("adminFormError");
+  const saveButton = document.getElementById("adminSaveUserBtn");
+  const editPhone = editingPhoneTarget;
+  const session = messageSession;
 
-  if (!name || !phone || !password) {
-    errEl.textContent = 'يرجى تعبئة الاسم ورقم الهاتف وكلمة المرور';
+  if (!name || !phone || (!editPhone && !password)) {
+    errEl.textContent = "يرجى إكمال البيانات المطلوبة";
     return;
   }
 
-  errEl.textContent = '';
+  errEl.textContent = "";
+  memberRequestPending = saveButton.disabled = true;
+  try {
+    const fields = { phone, name, role };
+    if (password) fields.password = password;
+    const query = supabaseClient.from("members");
+    const { data, error } = editPhone
+      ? await query.update(fields).eq("phone", editPhone).select("phone").maybeSingle()
+      : await query.insert([{ ...fields, is_suspended: false }]).select("phone").single();
+    if (session !== messageSession || !currentUser) return;
+    if (error) throw error;
+    if (!data) throw new Error("تعذر العثور على العضو أو تحديث بياناته");
 
-  if (editingPhoneTarget) {
-    const { error } = await supabaseClient
-      .from('members')
-      .update({ phone, name, password, role })
-      .eq('phone', editingPhoneTarget);
+    const previousMember = members.find(member => member.phone === editPhone);
+    const updatedMember = { ...previousMember, phone, name, role };
+    if (editPhone) {
+      members = members.map(member => member.phone === editPhone ? updatedMember : member);
+      if (currentUser && normalizePhone(currentUser.phone) === normalizePhone(editPhone)) {
+        Object.assign(currentUser, { phone, name, role });
+        saveCachedUserSession(currentUser);
+      }
+    } else {
+      members = [...members, updatedMember];
+    }
 
-    if (error) {
-      errEl.textContent = error.message;
-      return;
+    resetAdminForm();
+    if (document.getElementById("adminPanelModal").open) {
+      if (editPhone) openMemberDetail(updatedMember);
+      else {
+        membersPage = Math.floor((members.length - 1) / getMembersPageSize());
+        showMembersView("list");
+      }
     }
-    if (normalizePhone(currentUser.phone) === normalizePhone(editingPhoneTarget)) {
-      currentUser.phone = phone;
-      currentUser.name = name;
-      currentUser.role = role;
-      saveCachedUserSession(currentUser);
-    }
-  } else {
-    const { error } = await supabaseClient
-      .from('members')
-      .insert([{ phone, name, password, role, is_suspended: false }]);
-
-    if (error) {
-      errEl.textContent = error.message;
-      return;
-    }
+    await syncAll().catch(console.error);
+  } catch (error) {
+    if (session === messageSession) errEl.textContent = error.message || "تعذر حفظ بيانات العضو";
+  } finally {
+    memberRequestPending = saveButton.disabled = false;
   }
-
-  resetAdminForm();
-  await syncAll();
 }
 
-function toggleSuspendMember(member) {
-  if (!currentUser || currentUser.role !== 'admin' || member.phone === currentUser.phone) return;
-  const nextSuspended = !member.is_suspended;
-  const promptMsg = nextSuspended
-    ? `هل تريد إيقاف حساب "${member.name}" (${member.phone})؟`
-    : `هل تريد إعادة تفعيل حساب "${member.name}" (${member.phone})؟`;
+function confirmMemberAction(action) {
+  const member = getSelectedMember();
+  if (!canManageMembers() || !member || memberRequestPending ||
+      normalizePhone(member.phone) === normalizePhone(currentUser.phone)) return;
+  pendingMemberAction = action;
+  const label = action === "delete" ? "حذف" : member.is_suspended ? "إعادة تفعيل" : "إيقاف";
+  document.getElementById("memberActionPrompt").textContent = `هل تريد ${label} حساب «${member.name}»؟`;
+  document.getElementById("memberActionConfirmBtn").textContent = label;
+  document.getElementById("memberDetailError").textContent = "";
+  document.getElementById("memberDetailActions").hidden = true;
+  document.getElementById("memberActionConfirm").hidden = false;
+  document.getElementById("memberActionCancelBtn").focus();
+}
 
-  openConfirmModal(promptMsg, async () => {
-    await supabaseClient
-      .from('members')
-      .update({ is_suspended: nextSuspended })
-      .eq('phone', member.phone);
+function cancelMemberAction() {
+  if (memberRequestPending) return;
+  const action = pendingMemberAction;
+  pendingMemberAction = null;
+  document.getElementById("memberActionConfirm").hidden = true;
+  document.getElementById("memberDetailError").textContent = "";
+  const member = getSelectedMember();
+  if (member) renderMemberDetail(member);
+  document.getElementById(action === "delete" ? "memberDeleteBtn" : "memberSuspendBtn").focus();
+}
 
-    if (nextSuspended && activeTargetId === member.phone) {
-      await selectTarget('GROUP');
+async function saveMemberAction() {
+  const member = getSelectedMember();
+  if (!canManageMembers() || !member || !pendingMemberAction || memberRequestPending ||
+      normalizePhone(member.phone) === normalizePhone(currentUser.phone)) return;
+  const remove = pendingMemberAction === "delete";
+  const errEl = document.getElementById("memberDetailError");
+  const confirmButton = document.getElementById("memberActionConfirmBtn");
+  const session = messageSession;
+  errEl.textContent = "";
+  memberRequestPending = confirmButton.disabled = true;
+
+  try {
+    const query = supabaseClient.from("members");
+    const { data, error } = await (remove ? query.delete() : query.update({ is_suspended: !member.is_suspended }))
+      .eq("phone", member.phone).select("phone").maybeSingle();
+    if (session !== messageSession || !currentUser) return;
+    if (error) throw error;
+    if (!data) throw new Error("تعذر العثور على العضو أو تنفيذ الإجراء");
+    pendingMemberAction = null;
+    document.getElementById("memberActionConfirm").hidden = true;
+    if (remove) {
+      members = members.filter(entry => entry.phone !== member.phone);
+      selectedMemberPhone = null;
+      showMembersView("list");
+    } else {
+      member.is_suspended = !member.is_suspended;
+      renderMemberDetail(member);
+      document.getElementById("memberSuspendBtn").focus();
     }
-    await syncAll();
-  });
+    if ((remove || member.is_suspended) && activeTargetId === member.phone && currentUser) {
+      setActiveChatTarget("GROUP");
+      goBackToChatList();
+    }
+    await syncAll().catch(console.error);
+  } catch (error) {
+    if (session === messageSession) errEl.textContent = error.message || "تعذر تنفيذ الإجراء";
+  } finally {
+    memberRequestPending = confirmButton.disabled = false;
+  }
+}
+
+function getMembersPageSize() {
+  return Math.max(1, Math.min(6, Math.floor((window.innerHeight - 200) / 62)));
+}
+
+function changeMembersPage(offset) {
+  membersPage += offset;
+  renderAdminMembersList();
+}
+
+function memberBadgesHtml(member, showRole = false) {
+  const role = member.role === "admin" ? "مشرف" : showRole ? "عضو" : "";
+  return (role ? `<span class="member-badge">${role}</span>` : "") +
+    (member.is_suspended ? '<span class="member-badge suspended">موقوف</span>' : "");
 }
 
 function renderAdminMembersList() {
-  const list = document.getElementById('adminMembersList');
-  list.innerHTML = '';
-
-  members.forEach(m => {
-    const row = document.createElement('div');
-    row.className = 'member-row';
-
-    const leftWrap = document.createElement('div');
-    leftWrap.className = 'admin-member-left';
-
-    const avatarBox = document.createElement('div');
-    avatarBox.className = 'admin-member-avatar';
-    avatarBox.innerHTML = renderAvatarInnerHtml(m, m.name);
-    leftWrap.appendChild(avatarBox);
-
-    const infoWrap = document.createElement('div');
-    const nameLine = document.createElement('div');
-    nameLine.textContent = m.name;
-
-    if (m.role === 'admin') {
-      const badge = document.createElement('span');
-      badge.className = 'member-badge';
-      badge.textContent = 'مشرف';
-      nameLine.appendChild(badge);
-    }
-
-    if (m.is_suspended) {
-      const suspBadge = document.createElement('span');
-      suspBadge.className = 'member-badge suspended';
-      suspBadge.textContent = 'موقوف';
-      nameLine.appendChild(suspBadge);
-    }
-
-    const phoneLine = document.createElement('div');
-    phoneLine.className = 'member-meta';
-    phoneLine.textContent = m.phone;
-
-    infoWrap.appendChild(nameLine);
-    infoWrap.appendChild(phoneLine);
-
-    if (m.status_text && m.status_text.trim()) {
-      const statusLine = document.createElement('div');
-      statusLine.className = 'member-status-line';
-      statusLine.textContent = m.status_text.trim();
-      infoWrap.appendChild(statusLine);
-    }
-
-    leftWrap.appendChild(infoWrap);
-    row.appendChild(leftWrap);
-
-    const actions = document.createElement('div');
-    actions.className = 'member-actions';
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'action-link edit';
-    editBtn.textContent = 'تعديل';
-    editBtn.onclick = () => startEditMember(m);
-    actions.appendChild(editBtn);
-
-    if (!currentUser || m.phone !== currentUser.phone) {
-      const suspBtn = document.createElement('button');
-      suspBtn.className = `action-link ${m.is_suspended ? 'edit' : 'warn'}`;
-      suspBtn.textContent = m.is_suspended ? 'تفعيل' : 'إيقاف';
-      suspBtn.onclick = () => toggleSuspendMember(m);
-      actions.appendChild(suspBtn);
-    }
-
-    row.appendChild(actions);
+  const list = document.getElementById("adminMembersList");
+  const focusedPhone = list.contains(document.activeElement) ? document.activeElement.dataset.phone : null;
+  const pageSize = getMembersPageSize();
+  const pageCount = Math.max(1, Math.ceil(members.length / pageSize));
+  membersPage = Math.min(Math.max(0, membersPage), pageCount - 1);
+  document.getElementById("adminAddMemberBtn").hidden = !canManageMembers();
+  document.getElementById("membersCount").textContent = `العدد: ${members.length}`;
+  document.getElementById("membersPagination").hidden = pageCount === 1;
+  document.getElementById("membersPrevPage").disabled = membersPage === 0;
+  document.getElementById("membersNextPage").disabled = membersPage === pageCount - 1;
+  document.getElementById("membersPageIndicator").textContent = `${membersPage + 1} / ${pageCount}`;
+  list.replaceChildren();
+  if (!members.length) {
+    const empty = document.createElement("div");
+    empty.className = "member-empty";
+    empty.textContent = "لا يوجد أعضاء مسجلون";
+    list.appendChild(empty);
+    return;
+  }
+  for (const member of members.slice(membersPage * pageSize, (membersPage + 1) * pageSize)) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "member-list-row";
+    row.dataset.phone = member.phone;
+    row.innerHTML = `
+      <span class="admin-member-avatar" aria-hidden="true">${renderAvatarInnerHtml(member, member.name)}</span>
+      <span class="member-list-text">
+        <span class="member-list-name">${escapeHtml(member.name)}</span>
+        <span class="member-phone" dir="ltr">${escapeHtml(member.phone)}</span>
+      </span>
+      <span class="member-list-badges">${memberBadgesHtml(member)}</span>
+      <span class="member-list-chevron" aria-hidden="true">‹</span>`;
+    row.onclick = () => openMemberDetail(member);
     list.appendChild(row);
-  });
+    if (focusedPhone === member.phone) row.focus();
+  }
 }
+
+function refreshMembersModal() {
+  if (!document.getElementById("adminPanelModal").open) return;
+  if (membersView === "list") renderAdminMembersList();
+  if (membersView === "detail") {
+    const member = getSelectedMember();
+    if (member) renderMemberDetail(member);
+    else showMembersView("list");
+  }
+}
+
+window.addEventListener("resize", refreshMembersModal);
+window.visualViewport?.addEventListener("resize", updateMemberFormViewport);
+window.visualViewport?.addEventListener("scroll", updateMemberFormViewport);
 
 // ==========================================
 // الملف الشخصي للعضو
@@ -570,6 +711,7 @@ async function saveOwnProfile() {
 
 // استعادة الجلسة عند فتح الصفحة
 async function initApp() {
+  initAppHistoryGuard();
   requestNativeNotificationPermissions();
   initPushNotifications();
   let savedPhone = null;
@@ -612,7 +754,6 @@ async function initApp() {
 
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');
-    if (typeof initAppHistoryGuard === 'function') initAppHistoryGuard();
 
     try {
       mutedChatsSet = loadMutedChatsFromStorage();
@@ -664,10 +805,14 @@ Object.assign(window, {
   submitAdminPin,
   openAdminModal,
   closeAdminModal,
-  resetAdminForm,
+  backMembersModal,
+  openAddMemberForm,
+  changeMembersPage,
   startEditMember,
   saveAdminUser,
-  toggleSuspendMember,
+  confirmMemberAction,
+  cancelMemberAction,
+  saveMemberAction,
   openProfileModal,
   closeProfileModal,
   triggerAvatarPicker,
