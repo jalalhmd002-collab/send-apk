@@ -150,6 +150,9 @@ async function confirmAndLogout() {
 }
 
 async function logoutUser() {
+  if (isLoggingOut) return;
+  isLoggingOut = true;
+  const phone = currentUser?.phone;
   try {
     localStorage.removeItem(SESSION_STORAGE_KEY);
     localStorage.removeItem(CACHED_USER_STORAGE_KEY);
@@ -161,20 +164,13 @@ async function logoutUser() {
   } else if (typeof cleanupCallState === 'function') {
     cleanupCallState();
   }
-  if (typeof callSignalingChannel !== 'undefined' && callSignalingChannel) {
-    await supabaseClient.removeChannel(callSignalingChannel);
-    callSignalingChannel = null;
-  }
-  if (realtimeChannel) {
-    await supabaseClient.removeChannel(realtimeChannel);
-    realtimeChannel = null;
-  }
-  if (presenceChannel) {
-    await supabaseClient.removeChannel(presenceChannel);
-    presenceChannel = null;
-  }
+  clearIncomingCallPush();
+  const channels = [callSignalingChannel, realtimeChannel, presenceChannel].filter(Boolean);
+  callSignalingChannel = null;
+  realtimeChannel = null;
+  presenceChannel = null;
   currentUser = null;
-  activeTargetId = 'GROUP';
+  resetMessageDrafts();
   switchScreenView('HOME');
   onlinePhones.clear();
   typingUsers = {};
@@ -182,6 +178,14 @@ async function logoutUser() {
   closeLogoutConfirmModal();
   closeProfileModal();
   closeAdminModal();
+  const [tokenCleared] = await Promise.all([
+    clearFcmTokenOnLogout(phone),
+    Promise.allSettled(channels.map(channel => supabaseClient.removeChannel(channel)))
+  ]);
+  isLoggingOut = false;
+  if (!tokenCleared) {
+    document.getElementById('loginError').textContent = 'تعذر إيقاف إشعارات هذا الجهاز.';
+  }
   document.getElementById('loginScreen').style.display = 'flex';
 }
 
@@ -608,7 +612,6 @@ async function initApp() {
       renderDirectory();
       renderMessages();
       requestBrowserNotificationPermission();
-      initPushNotifications();
     } catch (e) {}
 
     if (supabaseClient) {

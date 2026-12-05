@@ -54,6 +54,11 @@ let isCallAudioUnlocked = false;
 let isCallInitiator = false;
 let hasLoggedCurrentCall = false;
 let incomingCallNotification = null;
+const CALL_RING_TIMEOUT_MS = 35000;
+let activeVoiceCallId = null;
+let outgoingCallOffer = null;
+let pendingIncomingCallPush = null;
+let incomingCallPushRetryTimer = null;
 
 async function logVoiceCallEvent(peerPhone, contentText) {
   if (!currentUser || !peerPhone || !contentText) return;
@@ -107,6 +112,51 @@ async function sendCallSignal(eventName, payload) {
   } catch (e) {
     console.warn('[Calls] broadcast send error:', eventName, e);
   }
+}
+
+function clearIncomingCallPush() {
+  clearTimeout(incomingCallPushRetryTimer);
+  incomingCallPushRetryTimer = null;
+  pendingIncomingCallPush = null;
+}
+
+function handleIncomingCallPush(data) {
+  const from = normalizePhone(data.from);
+  const to = normalizePhone(data.to);
+  const expiresAt = Number(data.expiresAt);
+  if (!from || !to || !data.callId || !Number.isFinite(expiresAt)) return;
+  if (activeVoiceCallId === data.callId) return;
+
+  clearIncomingCallPush();
+  pendingIncomingCallPush = { callId: data.callId, from, to, expiresAt };
+  requestIncomingCallOffer();
+}
+
+function requestIncomingCallOffer() {
+  const call = pendingIncomingCallPush;
+  if (!call || !currentUser || isLoggingOut) return;
+  if (call.to !== normalizePhone(currentUser.phone)) {
+    clearIncomingCallPush();
+    return;
+  }
+  if (Date.now() >= call.expiresAt) {
+    clearIncomingCallPush();
+    showCopyToast('انتهت المكالمة الواردة');
+    return;
+  }
+  if (activeVoiceCallId === call.callId || activeCallPeerPhone) {
+    clearIncomingCallPush();
+    return;
+  }
+  if (callSignalingChannel?.state !== 'joined') return;
+
+  // Realtime offers sent before a cold start are gone. Ask the caller to replay the live offer.
+  sendCallSignal('call-offer-request', { callId: call.callId, from: call.to, to: call.from });
+  clearTimeout(incomingCallPushRetryTimer);
+  incomingCallPushRetryTimer = setTimeout(
+    requestIncomingCallOffer,
+    Math.min(2000, call.expiresAt - Date.now())
+  );
 }
 
 function playGentleRingtonePulse() {
@@ -552,6 +602,18 @@ async function initCallSignaling() {
       if (normalizePhone(payload.from) === normalizePhone(currentUser.phone)) return;
       handleIncomingCallOffer(payload);
     })
+    .on('broadcast', { event: 'call-offer-request' }, ({ payload }) => {
+      const offer = outgoingCallOffer;
+      const connection = activePeerConnection;
+      if (!payload || !offer || Date.now() >= offer.expiresAt) return;
+      if (payload.callId !== offer.callId ||
+          normalizePhone(payload.from) !== offer.to || normalizePhone(payload.to) !== offer.from) return;
+      if (connection?.signalingState !== 'have-local-offer' || !connection.localDescription) return;
+
+      // The current local description includes ICE candidates gathered while the callee was offline.
+      const { type, sdp } = connection.localDescription;
+      sendCallSignal('call-offer', { ...offer, sdp: { type, sdp } });
+    })
     .on('broadcast', { event: 'call-answer' }, async ({ payload }) => {
       if (!currentUser || !payload) return;
       if (normalizePhone(payload.to) !== normalizePhone(currentUser.phone)) return;
@@ -617,6 +679,7 @@ async function initCallSignaling() {
     callSignalingChannel.subscribe(status => {
       if (status === 'SUBSCRIBED') {
         clearTimeout(timer);
+        requestIncomingCallOffer();
         finish();
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
         console.warn('[Calls] signaling channel status for', myPhone, ':', status);
@@ -628,6 +691,10 @@ async function initCallSignaling() {
 }
 
 function handleIncomingCallOffer(payload) {
+  if (isLoggingOut || payload.sdp?.type !== 'offer' || typeof payload.sdp.sdp !== 'string') return;
+  if (payload.expiresAt && Date.now() >= payload.expiresAt) return;
+  if (payload.callId && payload.callId === activeVoiceCallId) return;
+  if (payload.callId && payload.callId === pendingIncomingCallPush?.callId) clearIncomingCallPush();
   if (
     activePeerConnection &&
     (activePeerConnection.connectionState === 'closed' || activePeerConnection.connectionState === 'failed')
@@ -645,6 +712,7 @@ function handleIncomingCallOffer(payload) {
   }
 
   pendingIncomingOffer = payload;
+  activeVoiceCallId = payload.callId || null;
   activeCallPeerPhone = payload.from;
   pendingIceCandidates = [];
   isCallInitiator = false;
@@ -696,12 +764,15 @@ function handleIncomingCallOffer(payload) {
     if (pendingIncomingOffer && activeCallPeerPhone === payload.from) {
       cleanupCallState();
     }
-  }, 35000);
+  }, payload.expiresAt ? payload.expiresAt - Date.now() : CALL_RING_TIMEOUT_MS);
 }
 
 async function startVoiceCall() {
   if (!currentUser || !activeTargetId || activeTargetId === 'GROUP') return;
   if (activePeerConnection || activeCallPeerPhone || pendingIncomingOffer) return;
+  const senderPhone = normalizePhone(currentUser.phone);
+  const senderName = currentUser.name;
+  const targetPhone = normalizePhone(activeTargetId);
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     openConfirmModal('المتصفح لا يدعم المكالمات الصوتية.', () => {});
@@ -712,19 +783,24 @@ async function startVoiceCall() {
   requestCallWakeLock();
 
   try {
-    localVoiceStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true
       }
     });
+    if (isLoggingOut || normalizePhone(currentUser?.phone) !== senderPhone || activeCallPeerPhone) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    localVoiceStream = stream;
   } catch (err) {
     openConfirmModal('تعذر الوصول إلى الميكروفون. يرجى السماح بالصلاحية من المتصفح.', () => {});
     return;
   }
 
-  activeCallPeerPhone = activeTargetId;
+  activeCallPeerPhone = targetPhone;
   pendingIceCandidates = [];
   isCallMuted = false;
   isCallInitiator = true;
@@ -744,25 +820,38 @@ async function startVoiceCall() {
   if (overlayEl) overlayEl.classList.add('open');
   setupCallMediaSession(name);
 
+  let connection;
   try {
-    activePeerConnection = createCallPeerConnection(activeCallPeerPhone);
-    const offer = await activePeerConnection.createOffer();
-    await activePeerConnection.setLocalDescription(offer);
+    connection = createCallPeerConnection(targetPhone);
+    activePeerConnection = connection;
+    const offer = await connection.createOffer();
+    if (activePeerConnection !== connection) return;
+    await connection.setLocalDescription(offer);
+    if (activePeerConnection !== connection) return;
 
-    sendCallSignal('call-offer', {
-      from: normalizePhone(currentUser.phone),
-      to: normalizePhone(activeCallPeerPhone),
+    const callId = crypto.randomUUID();
+    const expiresAt = Date.now() + CALL_RING_TIMEOUT_MS;
+    activeVoiceCallId = callId;
+    outgoingCallOffer = {
+      callId,
+      expiresAt,
+      from: senderPhone,
+      to: targetPhone,
       sdp: { type: offer.type, sdp: offer.sdp }
-    });
+    };
+    sendCallSignal('call-offer', outgoingCallOffer);
 
     sendPushNotification({
-      recipientPhones: [normalizePhone(activeCallPeerPhone)],
-      title: `مكالمة صوتية واردة من ${currentUser.name}`,
+      recipientPhones: [targetPhone],
+      title: `مكالمة صوتية واردة من ${senderName}`,
       body: 'اضغط للرد على المكالمة الصوتية',
       data: {
         type: 'incoming_call',
-        from: normalizePhone(currentUser.phone),
-        target: normalizePhone(currentUser.phone)
+        from: senderPhone,
+        to: targetPhone,
+        target: senderPhone,
+        callId,
+        expiresAt
       }
     });
 
@@ -779,8 +868,9 @@ async function startVoiceCall() {
         cleanupCallState();
         showCopyToast('لم يتم الرد على المكالمة');
       }
-    }, 35000);
+    }, CALL_RING_TIMEOUT_MS);
   } catch (err) {
+    if (connection && activePeerConnection !== connection) return;
     cleanupCallState();
     openConfirmModal('تعذر بدء المكالمة الصوتية. يرجى المحاولة مجدداً.', () => {});
   }
@@ -790,6 +880,11 @@ async function acceptIncomingCall() {
   if (!currentUser || !pendingIncomingOffer) return;
 
   const offerPayload = pendingIncomingOffer;
+  if (offerPayload.expiresAt && Date.now() >= offerPayload.expiresAt) {
+    cleanupCallState();
+    showCopyToast('انتهت المكالمة الواردة');
+    return;
+  }
   const peerPhone = offerPayload.from;
   stopRingtoneLoop();
   clearCallTimeoutTimer();
@@ -818,14 +913,22 @@ async function acceptIncomingCall() {
   requestCallWakeLock();
 
   try {
-    localVoiceStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true
       }
     });
+    if (pendingIncomingOffer !== offerPayload || isLoggingOut ||
+        (offerPayload.expiresAt && Date.now() >= offerPayload.expiresAt)) {
+      stream.getTracks().forEach(track => track.stop());
+      if (pendingIncomingOffer === offerPayload) cleanupCallState();
+      return;
+    }
+    localVoiceStream = stream;
   } catch (err) {
+    if (pendingIncomingOffer !== offerPayload) return;
     sendCallSignal('call-reject', { from: currentUser.phone, to: peerPhone, reason: 'mic-denied' });
     cleanupCallState();
     openConfirmModal('تعذر الوصول إلى الميكروفون. يرجى السماح بالصلاحية من المتصفح.', () => {});
@@ -956,6 +1059,8 @@ function cleanupCallState() {
   }
 
   activeCallPeerPhone = null;
+  activeVoiceCallId = null;
+  outgoingCallOffer = null;
   pendingIncomingOffer = null;
   pendingIceCandidates = [];
   isCallMuted = false;

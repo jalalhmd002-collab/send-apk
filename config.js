@@ -15,13 +15,15 @@ const NATIVE_NOTIF_CHANNEL_ID = 'messages_calls';
 let nativeNotifChannelReady = false;
 let nativeNotifCounter = 1;
 let latestFcmToken = null;
-let pushListenersInitialized = false;
+let pendingFcmTokenWrite = Promise.resolve();
+let pushListenersReady = null;
 
 const supabaseClient = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
   : null;
 
 let currentUser = null;
+let isLoggingOut = false;
 let members = [];
 let messages = [];
 let stories = [];
@@ -440,42 +442,57 @@ async function saveFcmTokenToSupabase(token) {
   const cleanToken = String(token || '').trim();
   if (!cleanToken) return;
   latestFcmToken = cleanToken;
-  if (!supabaseClient || !currentUser || !currentUser.phone) return;
-  currentUser.fcm_token = cleanToken;
-  try {
-    await supabaseClient
-      .from('members')
+  if (!supabaseClient || !currentUser?.phone || isLoggingOut) return;
+  const phone = currentUser.phone;
+  pendingFcmTokenWrite = pendingFcmTokenWrite.then(async () => {
+    const { error } = await supabaseClient.from('members')
       .update({ fcm_token: cleanToken })
-      .eq('phone', currentUser.phone);
-  } catch (_) {}
+      .eq('phone', phone);
+    if (error) throw error;
+  }).catch(error => console.warn('[Push] Could not save device token:', error.message));
+  await pendingFcmTokenWrite;
+}
+
+async function clearFcmTokenOnLogout(phone) {
+  if (!supabaseClient || !phone) return true;
+  const deviceToken = latestFcmToken;
+  await pendingFcmTokenWrite;
+  try {
+    let update = supabaseClient.from('members').update({ fcm_token: null }).eq('phone', phone);
+    if (deviceToken) update = update.eq('fcm_token', deviceToken);
+    const { error } = await update;
+    if (error) throw error;
+    return true;
+  } catch (error) {
+    console.warn('[Push] Could not clear device token:', error.message);
+    return false;
+  }
 }
 
 async function initPushNotifications() {
   const PushNotifications = getCapacitorPushNotifications();
   if (!PushNotifications) return;
 
-  if (!pushListenersInitialized && typeof PushNotifications.addListener === 'function') {
-    pushListenersInitialized = true;
-    try {
+  if (typeof PushNotifications.addListener === 'function') {
+    pushListenersReady ??= Promise.all([
+      PushNotifications.addListener('pushNotificationActionPerformed', action => {
+        const data = action?.notification?.data;
+        if (data?.type === 'incoming_call') {
+          if (!isLoggingOut) handleIncomingCallPush(data);
+        } else if (data?.target && currentUser && !isLoggingOut) {
+          selectTarget(data.target);
+        }
+      }),
       PushNotifications.addListener('registration', tokenObj => {
         if (tokenObj && tokenObj.value) {
           saveFcmTokenToSupabase(tokenObj.value);
         }
-      });
+      }),
       PushNotifications.addListener('registrationError', err => {
         console.warn('[Push] registrationError:', err);
-      });
-      PushNotifications.addListener('pushNotificationActionPerformed', action => {
-        const target =
-          action &&
-          action.notification &&
-          action.notification.data &&
-          action.notification.data.target;
-        if (target && typeof selectTarget === 'function') {
-          selectTarget(target);
-        }
-      });
-    } catch (_) {}
+      })
+    ]).catch(error => console.warn('[Push] Could not set up listeners:', error.message));
+    await pushListenersReady;
   }
 
   try {

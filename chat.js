@@ -444,7 +444,8 @@ document.addEventListener('click', () => {
 // التحديث والمزامنة مع Supabase
 // ==========================================
 async function syncAll() {
-  if (!currentUser) return;
+  if (!currentUser || isLoggingOut) return;
+  const session = messageSession;
 
   const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
@@ -454,6 +455,7 @@ async function syncAll() {
     supabaseClient.from('stories').select('*').gte('created_at', cutoff24h).order('created_at', { ascending: true }),
     supabaseClient.from('groups').select('*').order('created_at', { ascending: true })
   ]);
+  if (!currentUser || isLoggingOut || session !== messageSession) return;
 
   if (!membersRes.error && Array.isArray(membersRes.data) && membersRes.data.length > 0) {
     members = membersRes.data;
@@ -483,7 +485,7 @@ async function syncAll() {
   if (groupsRes && !groupsRes.error && Array.isArray(groupsRes.data)) {
     privateGroups = groupsRes.data.filter(g => isUserInPrivateGroup(g, currentUser.phone));
     if (isPrivateGroupTarget(activeTargetId) && !getPrivateGroupByTarget(activeTargetId)) {
-      activeTargetId = 'GROUP';
+      setActiveChatTarget('GROUP');
       if (activeView === 'CHAT') {
         switchScreenView('HOME');
       }
@@ -514,6 +516,7 @@ async function startRealtimeAndPresence() {
   realtimeChannel = supabaseClient
     .channel('public:chat-sync')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, async payload => {
+      if (!currentUser || isLoggingOut) return;
       if (payload.eventType === 'INSERT') {
         const newMsg = payload.new;
         if (!messages.some(m => String(m.id) === String(newMsg.id))) {
@@ -846,9 +849,30 @@ function updateUserHeaderUI() {
 }
 
 
+const messageDrafts = new Map();
+let messageSession = 0;
+
+function setActiveChatTarget(targetId) {
+  if (targetId === activeTargetId) return;
+  const input = document.getElementById('messageInput');
+  messageDrafts.set(activeTargetId, input.value);
+  activeTargetId = targetId;
+  input.value = messageDrafts.get(targetId) || '';
+  autoResizeTextarea(input);
+}
+
+function resetMessageDrafts() {
+  messageSession += 1;
+  messageDrafts.clear();
+  activeTargetId = 'GROUP';
+  const input = document.getElementById('messageInput');
+  input.value = '';
+  autoResizeTextarea(input);
+}
+
 async function selectTarget(targetPhone) {
   exitSelectionMode();
-  activeTargetId = targetPhone;
+  setActiveChatTarget(targetPhone);
   switchScreenView('CHAT');
   if (history.state?.view !== 'CHAT' || history.state?.target !== targetPhone) {
     history.pushState({ view: 'CHAT', target: targetPhone }, '');
@@ -1198,23 +1222,72 @@ function getSentMessageStatus(msg) {
   }
 }
 
-async function sendMessage(mediaPayload = null) {
+function captureMessageDestination() {
+  if (!currentUser || currentUser.is_suspended || isLoggingOut) return null;
+  const targetId = activeTargetId;
+  const senderPhone = currentUser.phone;
+  const senderName = currentUser.name;
+  const isPublicGroup = targetId === 'GROUP';
+  const group = getPrivateGroupByTarget(targetId);
+  if (isPrivateGroupTarget(targetId) && (!group || !isUserInPrivateGroup(group, senderPhone))) return null;
+
+  const groupPhones = group ? group.members : isPublicGroup ? members.map(member => member.phone) : null;
+  return {
+    session: messageSession,
+    targetId,
+    senderPhone,
+    senderName,
+    receiverPhone: group || isPublicGroup ? null : targetId,
+    chatId: group ? targetId : null,
+    recipientPhones: groupPhones
+      ? groupPhones.filter(phone => normalizePhone(phone) !== normalizePhone(senderPhone))
+      : [targetId],
+    pushTitle: group ? `${senderName} (${group.name || 'مجموعة خاصة'})`
+      : isPublicGroup ? `${senderName} (المجموعة العامة)` : senderName,
+    pushTarget: group || isPublicGroup ? targetId : senderPhone
+  };
+}
+
+function isMessageSendSessionActive(destination) {
+  return destination && destination.session === messageSession && !isLoggingOut &&
+    currentUser?.phone === destination.senderPhone && !currentUser.is_suspended;
+}
+
+function takeMessageDraft(destination) {
+  if (destination.targetId !== activeTargetId) return '';
   const input = document.getElementById('messageInput');
-  const content = input.value.trim();
-  if ((!content && !mediaPayload) || !currentUser || currentUser.is_suspended) return;
+  const draft = input.value;
+  input.value = '';
+  autoResizeTextarea(input);
+  return draft;
+}
 
-  const isPrivateGrp = isPrivateGroupTarget(activeTargetId);
-  const receiverPhone = activeTargetId === 'GROUP' || isPrivateGrp ? null : activeTargetId;
-  if (!mediaPayload) {
-    input.value = '';
+function restoreMessageDraft(destination, draft) {
+  if (!draft || !isMessageSendSessionActive(destination)) return;
+  const input = document.getElementById('messageInput');
+  const isActiveChat = activeTargetId === destination.targetId;
+  const newerDraft = isActiveChat ? input.value : messageDrafts.get(destination.targetId);
+  const restored = newerDraft ? `${draft}\n${newerDraft}` : draft;
+  if (isActiveChat) {
+    input.value = restored;
     autoResizeTextarea(input);
+  } else {
+    messageDrafts.set(destination.targetId, restored);
   }
+}
 
-  if (presenceChannel) {
+async function sendMessage(mediaPayload = null, destination = captureMessageDestination(), draft) {
+  if (!isMessageSendSessionActive(destination)) return false;
+  const input = document.getElementById('messageInput');
+  if (!mediaPayload && !input.value.trim()) return false;
+  draft ??= takeMessageDraft(destination);
+  const content = draft.trim();
+
+  if (presenceChannel && activeTargetId === destination.targetId) {
     presenceChannel
       .track({
-        phone: currentUser.phone,
-        name: currentUser.name,
+        phone: destination.senderPhone,
+        name: destination.senderName,
         typing_to: null,
         online_at: new Date().toISOString()
       })
@@ -1222,16 +1295,16 @@ async function sendMessage(mediaPayload = null) {
   }
 
   const row = {
-    sender_phone: currentUser.phone,
-    sender_name: currentUser.name,
-    receiver_phone: receiverPhone,
-    content: content || '',
+    sender_phone: destination.senderPhone,
+    sender_name: destination.senderName,
+    receiver_phone: destination.receiverPhone,
+    content,
     is_read: false,
-    read_by: [currentUser.phone],
+    read_by: [destination.senderPhone],
     deleted_by: []
   };
-  if (isPrivateGrp) {
-    row.chat_id = activeTargetId;
+  if (destination.chatId) {
+    row.chat_id = destination.chatId;
   }
 
   if (mediaPayload) {
@@ -1241,51 +1314,35 @@ async function sendMessage(mediaPayload = null) {
     row.media_name = mediaPayload.media_name || null;
   }
 
-  const { data, error } = await supabaseClient
-    .from('messages')
-    .insert([row])
-    .select()
-    .single();
-
-  if (!error && data) {
-    if (!messages.some(m => String(m.id) === String(data.id))) {
-      messages.push(data);
+  let insertedMessage;
+  try {
+    const { data, error } = await supabaseClient.from('messages').insert([row]).select().single();
+    if (error || !data) throw error || new Error('Missing inserted message');
+    insertedMessage = data;
+  } catch (error) {
+    restoreMessageDraft(destination, draft);
+    if (isMessageSendSessionActive(destination)) {
+      showCopyToast('تعذر إرسال الرسالة. حاول مرة أخرى.');
     }
-    renderMessages();
-
-    const privateGroupObj = isPrivateGrp ? getPrivateGroupByTarget(activeTargetId) : null;
-    const recipientPhones = isPrivateGrp
-      ? ((privateGroupObj && Array.isArray(privateGroupObj.members) ? privateGroupObj.members : []).filter(
-          p => normalizePhone(p) !== normalizePhone(currentUser.phone)
-        ))
-      : activeTargetId === 'GROUP'
-        ? members.map(m => m.phone).filter(p => normalizePhone(p) !== normalizePhone(currentUser.phone))
-        : [activeTargetId];
-    const pushTitle = isPrivateGrp
-      ? `${currentUser.name} (${(privateGroupObj && privateGroupObj.name) || 'مجموعة خاصة'})`
-      : activeTargetId === 'GROUP'
-        ? `${currentUser.name} (المجموعة العامة)`
-        : currentUser.name;
-    const pushBody = content
-      ? (content.length > 120 ? `${content.slice(0, 120)}...` : content)
-      : mediaPayload && mediaPayload.media_type === 'image'
-        ? '📷 صورة'
-        : mediaPayload && mediaPayload.media_type === 'video'
-          ? '🎬 فيديو'
-          : mediaPayload && mediaPayload.media_type === 'audio'
-            ? '🎤 رسالة صوتية'
-            : `📄 ${(mediaPayload && mediaPayload.media_name) || 'مرفق'}`;
-
-    sendPushNotification({
-      recipientPhones,
-      title: pushTitle,
-      body: pushBody,
-      data: {
-        type: 'message',
-        target: isPrivateGrp ? activeTargetId : activeTargetId === 'GROUP' ? 'GROUP' : currentUser.phone
-      }
-    });
+    return false;
   }
+
+  if (isMessageSendSessionActive(destination) && !messages.some(m => String(m.id) === String(insertedMessage.id))) {
+    messages.push(insertedMessage);
+    scheduleRenderMessages();
+  }
+
+  const mediaLabels = { image: '📷 صورة', video: '🎬 فيديو', audio: '🎤 رسالة صوتية' };
+  const pushBody = content
+    ? (content.length > 120 ? `${content.slice(0, 120)}...` : content)
+    : mediaLabels[mediaPayload?.media_type] || `📄 ${mediaPayload?.media_name || 'مرفق'}`;
+  sendPushNotification({
+    recipientPhones: destination.recipientPhones,
+    title: destination.pushTitle,
+    body: pushBody,
+    data: { type: 'message', target: destination.pushTarget }
+  });
+  return true;
 }
 
 let renderMessagesRafId = null;
@@ -2178,7 +2235,7 @@ async function deletePrivateGroup() {
     await supabaseClient.from('groups').delete().eq('id', targetIdToDelete);
     closePrivateGroupModal();
     if (activeTargetId === `group_${targetIdToDelete}`) {
-      activeTargetId = 'GROUP';
+      setActiveChatTarget('GROUP');
       switchScreenView('HOME');
     }
     await syncAll();
@@ -2684,16 +2741,22 @@ function setUploadBusy(busy, label = 'جاري رفع الملف...') {
   if (sendBtn) sendBtn.disabled = busy;
 }
 
+let mediaPickerDestination = null;
+
 function triggerMediaPicker() {
-  if (isUploadingMedia || !currentUser) return;
+  if (isUploadingMedia) return;
+  mediaPickerDestination = captureMessageDestination();
+  if (!mediaPickerDestination) return;
   const input = document.getElementById('mediaFileInput');
   input.value = '';
   input.click();
 }
 
 async function handleMediaFileSelected(event) {
+  const destination = mediaPickerDestination || captureMessageDestination();
+  mediaPickerDestination = null;
   const file = event.target.files && event.target.files[0];
-  if (!file || !currentUser) return;
+  if (!file || !isMessageSendSessionActive(destination)) return;
 
   if (file.size > MAX_MEDIA_BYTES) {
     openConfirmModal('حجم الملف يتجاوز الحد الأقصى المسموح به (20 ميجابايت).', () => {});
@@ -2705,7 +2768,7 @@ async function handleMediaFileSelected(event) {
   else if (file.type.startsWith('video/')) mediaType = 'video';
   else if (file.type.startsWith('audio/')) mediaType = 'audio';
 
-  await uploadBlobAndSend(file, file.name, mediaType);
+  await uploadBlobAndSend(file, file.name, mediaType, destination);
 }
 
 async function toggleVoiceRecording() {
@@ -2719,6 +2782,8 @@ async function toggleVoiceRecording() {
     return;
   }
 
+  const destination = captureMessageDestination();
+  if (!destination) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     audioChunks = [];
@@ -2734,7 +2799,7 @@ async function toggleVoiceRecording() {
       stream.getTracks().forEach(t => t.stop());
       const blob = new Blob(audioChunks, { type: 'audio/webm' });
       if (blob.size > 0 && blob.size <= MAX_MEDIA_BYTES) {
-        await uploadBlobAndSend(blob, `voice_${Date.now()}.webm`, 'audio');
+        await uploadBlobAndSend(blob, `voice_${Date.now()}.webm`, 'audio', destination);
       }
     };
 
@@ -2746,20 +2811,19 @@ async function toggleVoiceRecording() {
   }
 }
 
-async function uploadBlobAndSend(blobOrFile, originalName, mediaType) {
+async function uploadBlobAndSend(blobOrFile, originalName, mediaType, destination = captureMessageDestination()) {
+  if (isUploadingMedia || !isMessageSendSessionActive(destination)) return;
+  const draft = takeMessageDraft(destination);
   setUploadBusy(true, 'جاري رفع الملف...');
   try {
     const ext = originalName.includes('.') ? originalName.split('.').pop().replace(/[^a-zA-Z0-9]/g, '') : 'bin';
-    const storagePath = `${currentUser.phone}/${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const storagePath = `${destination.senderPhone}/${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
 
     const { error: uploadErr } = await supabaseClient.storage
       .from(STORAGE_BUCKET)
       .upload(storagePath, blobOrFile, { upsert: false });
 
-    if (uploadErr) {
-      openConfirmModal('فشل رفع الملف: ' + uploadErr.message, () => {});
-      return;
-    }
+    if (uploadErr) throw uploadErr;
 
     const { data: pubData } = supabaseClient.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
     await sendMessage({
@@ -2767,7 +2831,12 @@ async function uploadBlobAndSend(blobOrFile, originalName, mediaType) {
       media_type: mediaType,
       media_path: storagePath,
       media_name: originalName
-    });
+    }, destination, draft);
+  } catch (error) {
+    restoreMessageDraft(destination, draft);
+    if (isMessageSendSessionActive(destination)) {
+      openConfirmModal('فشل رفع الملف: ' + error.message, () => {});
+    }
   } finally {
     setUploadBusy(false);
   }
