@@ -99,10 +99,15 @@ jobs:
                   keyPassword "tawasolpass"
               }
           }
+          buildTypes {
+              release {
+                  signingConfig signingConfigs.release
           """
           if "signingConfigs" not in g_text:
-              g_text = g_text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
-              g_text = g_text.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+              g_text = g_text.replace("buildTypes {\n        release {", signing_block, 1)
+              if "signingConfigs" not in g_text:
+                  g_text = g_text.replace("buildTypes {", signing_block.replace("release {\n                  signingConfig signingConfigs.release", ""), 1)
+                  g_text = g_text.replace("minifyEnabled", "signingConfig signingConfigs.release\n            minifyEnabled", 1)
           gradle_path.write_text(g_text, encoding="utf-8")
           EOF
 
