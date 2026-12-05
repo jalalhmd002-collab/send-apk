@@ -88,13 +88,15 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
           if [ -f ../android-release.keystore ]; then
-            $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -n 1)/apksigner sign \
+            BUILD_TOOLS_DIR=$ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -n 1)
+            $BUILD_TOOLS_DIR/zipalign -v -p 4 app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/app-aligned.apk
+            $BUILD_TOOLS_DIR/apksigner sign \
               --ks ../android-release.keystore \
               --ks-pass pass:tawasolpass \
               --ks-key-alias tawasol \
               --key-pass pass:tawasolpass \
               --out app/build/outputs/apk/debug/app-signed.apk \
-              app/build/outputs/apk/debug/app-debug.apk
+              app/build/outputs/apk/debug/app-aligned.apk
             mv app/build/outputs/apk/debug/app-signed.apk app/build/outputs/apk/debug/app-debug.apk
           fi
 
