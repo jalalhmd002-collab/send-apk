@@ -83,7 +83,7 @@ jobs:
       - name: Replace Android launcher icons
         run: |
           for dir in android/app/src/main/res/mipmap-*; do
-            if [ -d "$dir" ]; then
+            if [ -d "$dir" ] && [ "${dir##*/}" != "mipmap-anydpi-v26" ]; then
               cp icon-512.png "$dir/ic_launcher.png"
               cp icon-512.png "$dir/ic_launcher_round.png"
               cp icon-512.png "$dir/ic_launcher_foreground.png"
