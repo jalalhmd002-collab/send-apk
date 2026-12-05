@@ -1,5 +1,4 @@
 name: Build Android APK
-
 on:
   push:
     branches:
@@ -9,7 +8,6 @@ on:
 jobs:
   build-apk:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,9 +23,6 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Prepare web assets
         run: |
           mkdir -p www
@@ -40,7 +35,7 @@ jobs:
           fi
           npm install @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
           if [ ! -f capacitor.config.json ] && [ ! -f capacitor.config.ts ]; then
-            npx cap init "تواصل" "com.pchat.messenger" --web-dir www
+            npx cap init "Tawasol" "com.pchat.messenger" --web-dir www
           fi
           if [ ! -d android ]; then
             npx cap add android
@@ -49,7 +44,6 @@ jobs:
 
       - name: Configure Android permissions
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
           python3 - <<'EOF'
           from pathlib import Path
           manifest_path = Path("android/app/src/main/AndroidManifest.xml")
