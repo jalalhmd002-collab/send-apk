@@ -28,7 +28,9 @@ jobs:
         run: |
           mkdir -p www
           for file in index.html style.css manifest.json sw.js ringtone.wav *.js *.png *.jpg; do
-            [ -e "$file" ] && cp "$file" www/
+            if [ -e "$file" ]; then
+              cp "$file" www/
+            fi
           done
 
       - name: Initialize Capacitor Android project
@@ -70,7 +72,7 @@ jobs:
               )
               manifest_path.write_text(content, encoding="utf-8")
 
-          icon_src = next((Path(p) for p in ["icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
+          icon_src = next((Path(p) for p in ["icon-512.png", "icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
           if icon_src:
               res_dir = Path("android/app/src/main/res")
               for mipmap in res_dir.glob("mipmap-*"):
@@ -98,11 +100,11 @@ jobs:
 
           "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
 
-          if [ -f android-release.keystore ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+          if [ -f android-release.keystore ]; then
             KS_FILE="android-release.keystore"
             KS_ALIAS="tawasol"
-            KS_PASS="$KEYSTORE_PASSWORD"
-            K_PASS="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            KS_PASS="${KEYSTORE_PASSWORD:-tawasolpass}"
+            K_PASS="${KEY_PASSWORD:-$KS_PASS}"
           else
             keytool -genkeypair -v -keystore auto-release.keystore -alias tawasol \
               -keyalg RSA -keysize 2048 -validity 10000 \
