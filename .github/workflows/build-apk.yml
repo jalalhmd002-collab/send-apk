@@ -47,7 +47,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android Permissions and Icon
+      - name: Configure Permissions, Icon, and Gradle Signing
         run: |
           python3 - <<'EOF'
           import shutil
@@ -72,63 +72,55 @@ jobs:
               )
               manifest_path.write_text(content, encoding="utf-8")
 
+          res_dir = Path("android/app/src/main/res")
+          anydpi_dir = res_dir / "mipmap-anydpi-v26"
+          if anydpi_dir.exists():
+              shutil.rmtree(anydpi_dir)
+
           icon_src = next((Path(p) for p in ["icon-512.png", "icon-192.png", "apple-touch-icon.png"] if Path(p).exists()), None)
           if icon_src:
-              res_dir = Path("android/app/src/main/res")
               for mipmap in res_dir.glob("mipmap-*"):
-                  for target_name in ["ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"]:
+                  for target_name in ["ic_launcher.png", "ic_launcher_round.png"]:
                       target = mipmap / target_name
                       if target.exists():
                           shutil.copy(icon_src, target)
+
+          gradle_path = Path("android/app/build.gradle")
+          g_text = gradle_path.read_text(encoding="utf-8")
+          g_text = g_text.replace("versionCode 1", "versionCode ${{ github.run_number }}")
+          g_text = g_text.replace('versionName "1.0"', 'versionName "1.0.${{ github.run_number }}"')
+
+          signing_block = """
+          signingConfigs {
+              release {
+                  storeFile file("../../android-release.keystore")
+                  storePassword "tawasolpass"
+                  keyAlias "tawasol"
+                  keyPassword "tawasolpass"
+              }
+          }
+          """
+          if "signingConfigs" not in g_text:
+              g_text = g_text.replace("buildTypes {", signing_block + "\n    buildTypes {", 1)
+              g_text = g_text.replace("release {", "release {\n            signingConfig signingConfigs.release", 1)
+          gradle_path.write_text(g_text, encoding="utf-8")
           EOF
 
-      - name: Build Unsigned Release APK
+      - name: Build Signed Release APK
         run: |
+          if [ ! -f android-release.keystore ]; then
+            keytool -genkeypair -v -keystore android-release.keystore -alias tawasol \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "tawasolpass" -keypass "tawasolpass" \
+              -dname "CN=Tawasol, OU=App, O=PChat, L=City, S=State, C=SA"
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleRelease
-
-      - name: Align and Sign APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
-          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          ALIGNED_APK="android/app/build/outputs/apk/release/app-release-aligned.apk"
-          SIGNED_APK="android/app/build/outputs/apk/release/app-release-signed.apk"
-
-          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-
-          if [ -f android-release.keystore ]; then
-            KS_FILE="android-release.keystore"
-            KS_ALIAS="tawasol"
-            KS_PASS="${KEYSTORE_PASSWORD:-tawasolpass}"
-            K_PASS="${KEY_PASSWORD:-$KS_PASS}"
-          else
-            keytool -genkeypair -v -keystore auto-release.keystore -alias tawasol \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "Tawasol2026!" -keypass "Tawasol2026!" \
-              -dname "CN=Tawasol, OU=App, O=PChat, L=City, S=State, C=SA"
-            KS_FILE="auto-release.keystore"
-            KS_ALIAS="tawasol"
-            KS_PASS="Tawasol2026!"
-            K_PASS="Tawasol2026!"
-          fi
-
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks "$KS_FILE" \
-            --ks-key-alias "$KS_ALIAS" \
-            --ks-pass "pass:$KS_PASS" \
-            --key-pass "pass:$K_PASS" \
-            --out "$SIGNED_APK" \
-            "$ALIGNED_APK"
-
-          "$BUILD_TOOLS/apksigner" verify --verbose "$SIGNED_APK"
 
       - name: Upload Signed APK
         uses: actions/upload-artifact@v4
         with:
           name: tawasol-messenger-signed-apk
-          path: android/app/build/outputs/apk/release/app-release-signed.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
