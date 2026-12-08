@@ -448,15 +448,73 @@ document.addEventListener('click', () => {
 // ==========================================
 // التحديث والمزامنة مع Supabase
 // ==========================================
+const SYNC_MESSAGES_LIMIT = 250;
+
+function getUserHeaderSignature(user) {
+  if (!user) return '';
+  return `${user.phone || ''}|${user.name || ''}|${user.avatar_url || ''}|${user.role || ''}|${user.status_text || ''}`;
+}
+
+function getMembersSignature(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list
+    .map(m => `${m.phone || ''}:${m.name || ''}:${m.avatar_url || ''}:${m.role || ''}:${m.is_suspended ? 1 : 0}:${m.status_text || ''}`)
+    .join('\n');
+}
+
+function getMessagesSignature(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list
+    .map(m => {
+      const readCount = Array.isArray(m.read_by) ? m.read_by.length : 0;
+      const reactions = m.reactions && typeof m.reactions === 'object' ? JSON.stringify(m.reactions) : '';
+      return `${m.id}:${m.is_read ? 1 : 0}:${readCount}:${m.is_deleted ? 1 : 0}:${m.is_pinned ? 1 : 0}:${m.content || ''}:${reactions}`;
+    })
+    .join('|');
+}
+
+function getStoriesSignature(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list
+    .map(s => `${s.id}:${s.user_phone || ''}:${s.media_url || ''}:${Array.isArray(s.viewers) ? s.viewers.length : 0}`)
+    .join('|');
+}
+
+function getPrivateGroupsSignature(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list
+    .map(g => `${g.id}:${g.name || ''}:${Array.isArray(g.members) ? g.members.join(',') : ''}`)
+    .join('|');
+}
+
+function scheduleDeferredStoriesRender() {
+  if (typeof renderStoriesBar !== 'function') return;
+  if (document.hidden || typeof requestAnimationFrame !== 'function') {
+    if (currentUser && !isLoggingOut) renderStoriesBar();
+    return;
+  }
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if (currentUser && !isLoggingOut) renderStoriesBar();
+    });
+  });
+}
+
 async function syncAll() {
   if (!currentUser || isLoggingOut) return;
   const session = messageSession;
+
+  const prevUserSig = getUserHeaderSignature(currentUser);
+  const prevMembersSig = getMembersSignature(members);
+  const prevMessagesSig = getMessagesSignature(messages);
+  const prevStoriesSig = getStoriesSignature(stories);
+  const prevGroupsSig = getPrivateGroupsSignature(privateGroups);
 
   const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
   const [membersRes, messagesRes, storiesRes, groupsRes] = await Promise.all([
     supabaseClient.from('members').select('*').order('created_at', { ascending: true }),
-    supabaseClient.from('messages').select('*').order('created_at', { ascending: true }),
+    supabaseClient.from('messages').select('*').order('created_at', { ascending: false }).limit(SYNC_MESSAGES_LIMIT),
     supabaseClient.from('stories').select('*').gte('created_at', cutoff24h).order('created_at', { ascending: true }),
     supabaseClient.from('groups').select('*').order('created_at', { ascending: true })
   ]);
@@ -491,7 +549,7 @@ async function syncAll() {
   }
 
   if (!messagesRes.error && Array.isArray(messagesRes.data)) {
-    messages = messagesRes.data;
+    messages = messagesRes.data.slice().reverse();
   }
 
   if (!storiesRes.error && Array.isArray(storiesRes.data)) {
@@ -508,10 +566,25 @@ async function syncAll() {
     }
   }
 
-  updateUserHeaderUI();
-  renderStoriesBar();
-  renderDirectory();
-  renderMessages();
+  const userChanged = getUserHeaderSignature(currentUser) !== prevUserSig;
+  const membersChanged = getMembersSignature(members) !== prevMembersSig;
+  const messagesChanged = getMessagesSignature(messages) !== prevMessagesSig;
+  const storiesChanged = getStoriesSignature(stories) !== prevStoriesSig;
+  const groupsChanged = getPrivateGroupsSignature(privateGroups) !== prevGroupsSig;
+
+  if (userChanged) {
+    updateUserHeaderUI();
+  }
+  if (userChanged || membersChanged || messagesChanged || groupsChanged) {
+    renderDirectory();
+  }
+  if (activeView === 'CHAT' && (userChanged || membersChanged || messagesChanged || groupsChanged)) {
+    renderMessages();
+  }
+  if (storiesChanged || (stories.length > 0 && (userChanged || membersChanged))) {
+    scheduleDeferredStoriesRender();
+  }
+
   await markActiveChatMessagesRead();
 
   refreshMembersModal();
@@ -663,11 +736,29 @@ async function startRealtimeAndPresence() {
           nextTyping[phoneKey] = latest.typing_to;
         }
       });
+
+      const onlineChanged =
+        nextOnline.size !== onlinePhones.size ||
+        Array.from(nextOnline).some(p => !onlinePhones.has(p));
+      const prevTypingKeys = Object.keys(typingUsers);
+      const nextTypingKeys = Object.keys(nextTyping);
+      const typingChanged =
+        prevTypingKeys.length !== nextTypingKeys.length ||
+        nextTypingKeys.some(k => typingUsers[k] !== nextTyping[k]);
+
+      if (!onlineChanged && !typingChanged) return;
+
       onlinePhones = nextOnline;
       typingUsers = nextTyping;
-      updateUserHeaderUI();
-      renderDirectory();
-      renderMessages();
+      if (onlineChanged || activeView === 'CHAT') {
+        updateUserHeaderUI();
+      }
+      if (activeView === 'HOME') {
+        renderDirectory();
+      }
+      if (activeView === 'CHAT') {
+        renderMessages();
+      }
     })
     .subscribe(async status => {
       if (status === 'SUBSCRIBED') {

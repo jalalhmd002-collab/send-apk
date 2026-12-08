@@ -107,8 +107,10 @@ async function handleLogin() {
     ensureAudioContext();
     requestBrowserNotificationPermission();
     initPushNotifications();
-    await startRealtimeAndPresence();
-    await syncAll();
+    await Promise.all([
+      startRealtimeAndPresence(),
+      syncAll()
+    ]);
   } catch (err) {
     errEl.textContent = 'حدث خطأ غير متوقع أثناء تسجيل الدخول';
   } finally {
@@ -709,6 +711,17 @@ async function saveOwnProfile() {
 }
 
 
+function scheduleAfterFirstPaint(callback) {
+  if (typeof callback !== 'function') return;
+  if (document.hidden || typeof requestAnimationFrame !== 'function') {
+    callback();
+    return;
+  }
+  requestAnimationFrame(() => {
+    requestAnimationFrame(callback);
+  });
+}
+
 // استعادة الجلسة عند فتح الصفحة
 async function initApp() {
   initAppHistoryGuard();
@@ -716,15 +729,6 @@ async function initApp() {
   initPushNotifications();
   let savedPhone = null;
   let cachedUser = null;
-
-  try {
-    await initializeSupabaseClient();
-  } catch (error) {
-    console.warn('[Supabase] Startup configuration unavailable:', error.message);
-    document.getElementById('loginScreen').style.display = 'flex';
-    document.getElementById('loginError').textContent = 'تعذر تحميل إعدادات الاتصال. حاول مرة أخرى.';
-    return;
-  }
 
   try {
     savedPhone = localStorage.getItem(SESSION_STORAGE_KEY);
@@ -750,7 +754,6 @@ async function initApp() {
 
     // إعادة تثبيت النسخة الاحتياطية في localStorage والكوكيز
     saveCachedUserSession(currentUser);
-    if (latestFcmToken) saveFcmTokenToSupabase(latestFcmToken);
 
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');
@@ -764,20 +767,33 @@ async function initApp() {
       }
       updateNotificationButtonUI();
       updateUserHeaderUI();
-      renderStoriesBar();
       renderDirectory();
-      renderMessages();
       requestBrowserNotificationPermission();
     } catch (e) {}
 
-    if (supabaseClient) {
-      try {
-        await startRealtimeAndPresence();
-      } catch (e) {}
-      try {
-        await syncAll();
-      } catch (e) {}
+    // تأجيل رسم الحالات لما بعد الرسم الأول لقائمة المحادثات
+    scheduleAfterFirstPaint(() => {
+      if (currentUser && !isLoggingOut && typeof renderStoriesBar === 'function') {
+        renderStoriesBar();
+      }
+    });
+
+    // بدء تهيئة Supabase دون حجب الرسم الأول للواجهة
+    let client = null;
+    try {
+      client = await initializeSupabaseClient();
+    } catch (error) {
+      console.warn('[Supabase] Startup configuration unavailable:', error.message);
+      return;
     }
+
+    if (!currentUser || isLoggingOut || !client) return;
+    if (latestFcmToken) saveFcmTokenToSupabase(latestFcmToken);
+
+    await Promise.allSettled([
+      startRealtimeAndPresence(),
+      syncAll()
+    ]);
     return;
   }
 
@@ -789,6 +805,14 @@ async function initApp() {
   } catch (e) {}
   document.getElementById('homeScreen').classList.remove('active');
   document.getElementById('loginScreen').style.display = 'flex';
+
+  initializeSupabaseClient().catch(error => {
+    console.warn('[Supabase] Startup configuration unavailable:', error.message);
+    const errEl = document.getElementById('loginError');
+    if (errEl && !currentUser) {
+      errEl.textContent = 'تعذر تحميل إعدادات الاتصال. حاول مرة أخرى.';
+    }
+  });
 }
 
 // إتاحة دوال المصادقة والحساب عالمياً للواجهة
