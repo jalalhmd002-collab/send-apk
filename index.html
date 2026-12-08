@@ -101,7 +101,11 @@
 <section id="chatScreen" class="screen-view">
   <header id="normalChatHeader">
     <div class="header-info">
-      <button type="button" class="back-nav-btn" onclick="goBackToChatList()" title="العودة إلى قائمة المحادثات" aria-label="رجوع">→</button>
+      <button type="button" class="back-nav-btn" onclick="goBackToChatList()" title="العودة إلى قائمة المحادثات" aria-label="رجوع">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </button>
       <div class="avatar-group" id="chatAvatar">
         <span id="chatAvatarText">عام</span>
         <span class="presence-dot-header" id="headerPresenceDot"></span>
