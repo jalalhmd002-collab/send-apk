@@ -1523,18 +1523,20 @@ header {
 }
 
 /* وضع تحديد الرسائل المتعددة (Multi-Select Mode) */
-.selection-header-bar {
+.selection-bottom-bar {
   display: none;
-  background: var(--bg-surface);
-  border-bottom: 1px solid rgba(20, 184, 166, 0.35);
-  padding: 10px 14px;
+  background: var(--bg-card);
+  border-top: 1px solid rgba(20, 184, 166, 0.35);
+  padding: 12px 14px;
+  padding-bottom: calc(12px + env(safe-area-inset-bottom));
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-height: 64px;
   z-index: 12;
 }
 
-.selection-header-bar.active {
+.selection-bottom-bar.active {
   display: flex;
 }
 
@@ -1636,11 +1638,11 @@ header {
   color: #0f172a;
 }
 
-#chatContainer.selection-mode .msg-select-checkbox {
+#chatContainer.selection-mode .msg-row.can-select .msg-select-checkbox {
   display: flex;
 }
 
-#chatContainer.selection-mode .msg-row {
+#chatContainer.selection-mode .msg-row.can-select {
   cursor: pointer;
   max-width: 88%;
 }

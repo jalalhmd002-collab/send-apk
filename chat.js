@@ -1555,9 +1555,11 @@ function updateRowReadReceiptsUI(row, msgReaders, isPublicGroup) {
 
 function updateExistingRowDynamicState(row, msg, isMe, isSelected) {
   const msgIdStr = String(msg.id);
-  row.classList.toggle('selected', isSelected);
+  const canSelect = canUserDeleteMessage(msg);
+  row.classList.toggle('can-select', isSelectionMode && canSelect);
+  row.classList.toggle('selected', isSelected && canSelect);
 
-  if (isSelectionMode) {
+  if (isSelectionMode && canSelect) {
     row.onclick = e => {
       if (e.target.closest('button, a, video, audio')) return;
       toggleMessageSelection(msgIdStr);
@@ -1659,14 +1661,15 @@ function renderDocumentBadge(ext) {
 function createMessageRowElement(msg, isAdmin, isPublicGroup) {
   const msgIdStr = String(msg.id);
   const isMe = currentUser && msg.sender_phone === currentUser.phone;
-  const isSelected = isSelectionMode && selectedMessageIds.has(msgIdStr);
+  const canSelect = canUserDeleteMessage(msg);
+  const isSelected = isSelectionMode && canSelect && selectedMessageIds.has(msgIdStr);
   const row = document.createElement('div');
-  row.className = `msg-row msg-enter ${isMe ? 'me' : 'other'}${isSelected ? ' selected' : ''}`;
+  row.className = `msg-row msg-enter ${isMe ? 'me' : 'other'}${isSelectionMode && canSelect ? ' can-select' : ''}${isSelected ? ' selected' : ''}`;
   row.dataset.msgId = msgIdStr;
   row.dataset.selected = String(isSelected);
   row.dataset.pinned = String(msg.is_pinned === true);
 
-  if (isSelectionMode) {
+  if (isSelectionMode && canSelect) {
     row.onclick = e => {
       if (e.target.closest('button, a, video, audio')) return;
       toggleMessageSelection(msgIdStr);
@@ -1868,16 +1871,18 @@ function createMessageRowElement(msg, isAdmin, isPublicGroup) {
   };
   dropdownMenu.appendChild(fwdOpt);
 
-  const selectOpt = document.createElement('button');
-  selectOpt.type = 'button';
-  selectOpt.className = 'msg-dropdown-option';
-  selectOpt.innerHTML =
-    '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg><span>تحديد</span>';
-  selectOpt.onclick = () => {
-    closeAllMessageDropdowns();
-    enterSelectionModeWithMessage(msgIdStr);
-  };
-  dropdownMenu.appendChild(selectOpt);
+  if (canSelect) {
+    const selectOpt = document.createElement('button');
+    selectOpt.type = 'button';
+    selectOpt.className = 'msg-dropdown-option';
+    selectOpt.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg><span>تحديد</span>';
+    selectOpt.onclick = () => {
+      closeAllMessageDropdowns();
+      enterSelectionModeWithMessage(msgIdStr);
+    };
+    dropdownMenu.appendChild(selectOpt);
+  }
 
   const delOpt = document.createElement('button');
   delOpt.type = 'button';
@@ -1937,15 +1942,12 @@ function renderMessages() {
 
   const visibleMessages = currentUser ? messages.filter(isMessageInActiveChat) : [];
 
-  // تنظيف أي رسائل لم تعد مرئية من قائمة التحديد
-  const visibleIdSet = new Set(visibleMessages.map(m => String(m.id)));
+  // تنظيف أي رسائل لم تعد مرئية أو مسموحاً بحذفها من قائمة التحديد
+  const visibleIdSet = new Set(visibleMessages.filter(canUserDeleteMessage).map(m => String(m.id)));
   if (isSelectionMode) {
     selectedMessageIds.forEach(id => {
       if (!visibleIdSet.has(id)) selectedMessageIds.delete(id);
     });
-    if (selectedMessageIds.size === 0) {
-      isSelectionMode = false;
-    }
   }
   updateSelectionToolbarUI();
 
@@ -2472,11 +2474,13 @@ Object.assign(window, {
   togglePinMessageInChat,
   unpinActiveChatMessage,
   scrollToPinnedMessage,
+  enterBulkDeleteSelectionMode,
   enterSelectionModeWithMessage,
   toggleMessageSelection,
   exitSelectionMode,
   copySingleMessageText,
   copySelectedMessagesText,
+  confirmBulkDeleteSelectedMessages,
   openBulkDeleteMenu,
   openBulkForwardModal,
   openPrivateGroupModal,
@@ -2583,21 +2587,35 @@ function scrollToPinnedMessage() {
 // ==========================================
 // منطق وضع التحديد المتعدد (Multi-Select Mode)
 // ==========================================
-function enterSelectionModeWithMessage(msgIdStr) {
+function canUserDeleteMessage(msg) {
+  if (!currentUser || !msg) return false;
+  if (msg.sender_phone === currentUser.phone) return true;
+  return currentUser.role === 'admin';
+}
+
+function enterBulkDeleteSelectionMode() {
   isSelectionMode = true;
   selectedMessageIds.clear();
-  selectedMessageIds.add(String(msgIdStr));
+  renderMessages();
+}
+
+function enterSelectionModeWithMessage(msgIdStr) {
+  const targetMsg = messages.find(m => String(m.id) === String(msgIdStr));
+  isSelectionMode = true;
+  selectedMessageIds.clear();
+  if (targetMsg && canUserDeleteMessage(targetMsg)) {
+    selectedMessageIds.add(String(msgIdStr));
+  }
   renderMessages();
 }
 
 function toggleMessageSelection(msgIdStr) {
   const id = String(msgIdStr);
+  const targetMsg = messages.find(m => String(m.id) === id);
+  if (!targetMsg || !canUserDeleteMessage(targetMsg)) return;
+
   if (selectedMessageIds.has(id)) {
     selectedMessageIds.delete(id);
-    if (selectedMessageIds.size === 0) {
-      exitSelectionMode();
-      return;
-    }
   } else {
     selectedMessageIds.add(id);
   }
@@ -2612,30 +2630,39 @@ function exitSelectionMode() {
 }
 
 function updateSelectionToolbarUI() {
-  const normalHeader = document.getElementById('normalChatHeader');
-  const selectionBar = document.getElementById('selectionActionBar');
+  const composerFooter = document.getElementById('chatComposerFooter');
+  const selectionBottomBar = document.getElementById('selectionBottomBar');
   const countLabel = document.getElementById('selectionCountLabel');
   const chatContainer = document.getElementById('chatContainer');
-  const bulkCopyBtn = document.getElementById('bulkCopyBtn');
+  const bulkDeleteBtn = document.getElementById('bulkDeleteBtn');
 
-  const active = isSelectionMode && selectedMessageIds.size > 0;
-  if (normalHeader) normalHeader.style.display = active ? 'none' : 'flex';
-  if (selectionBar) selectionBar.classList.toggle('active', active);
+  const active = Boolean(isSelectionMode);
+  if (composerFooter) composerFooter.style.display = active ? 'none' : 'flex';
+  if (selectionBottomBar) selectionBottomBar.classList.toggle('active', active);
   if (chatContainer) chatContainer.classList.toggle('selection-mode', active);
   if (countLabel) countLabel.textContent = `${selectedMessageIds.size} محدد`;
-
-  if (bulkCopyBtn) {
-    const selectedMsgs = active ? getSelectedMessagesChronological() : [];
-    const hasAnyText = selectedMsgs.some(
-      m => parseForwardedContent(m.content).cleanContent.trim().length > 0
-    );
-    bulkCopyBtn.style.display = hasAnyText ? 'inline-flex' : 'none';
-  }
+  if (bulkDeleteBtn) bulkDeleteBtn.disabled = selectedMessageIds.size === 0;
 }
 
 function getSelectedMessagesChronological() {
   const visible = currentUser ? messages.filter(isMessageInActiveChat) : [];
-  return visible.filter(m => selectedMessageIds.has(String(m.id)));
+  return visible.filter(m => selectedMessageIds.has(String(m.id)) && canUserDeleteMessage(m));
+}
+
+function confirmBulkDeleteSelectedMessages() {
+  if (!currentUser || selectedMessageIds.size === 0) return;
+  const selectedMsgs = getSelectedMessagesChronological();
+  if (!selectedMsgs.length) return;
+
+  const count = selectedMsgs.length;
+  const confirmText =
+    count === 1
+      ? 'هل أنت متأكد من حذف الرسالة المحددة نهائياً؟'
+      : `هل أنت متأكد من حذف ${count} رسائل محددة نهائياً؟`;
+
+  openConfirmModal(confirmText, async () => {
+    await executeBulkDeleteForEveryone(selectedMsgs);
+  });
 }
 
 function openBulkDeleteMenu() {
@@ -2694,20 +2721,26 @@ async function executeBulkDeleteForMe(selectedMsgs) {
 
 async function executeBulkDeleteForEveryone(selectedMsgs) {
   if (!currentUser || !selectedMsgs.length) return;
+  const deletableMsgs = selectedMsgs.filter(canUserDeleteMessage);
+  if (!deletableMsgs.length) return;
 
-  const pathsToRemove = selectedMsgs.map(m => m.media_path).filter(Boolean);
+  const idsToDelete = deletableMsgs.map(m => m.id);
+  const { error } = await supabaseClient.from('messages').delete().in('id', idsToDelete);
+  if (error) {
+    openConfirmModal('تعذر حذف الرسائل المحددة: ' + error.message, () => {});
+    return;
+  }
+
+  const pathsToRemove = deletableMsgs.map(m => m.media_path).filter(Boolean);
   if (pathsToRemove.length > 0) {
     await supabaseClient.storage.from(STORAGE_BUCKET).remove(pathsToRemove).catch(() => {});
   }
 
-  const idsToDelete = selectedMsgs.map(m => m.id);
   const idStrSet = new Set(idsToDelete.map(id => String(id)));
   messages = messages.filter(m => !idStrSet.has(String(m.id)));
 
   exitSelectionMode();
   renderDirectory();
-
-  await supabaseClient.from('messages').delete().in('id', idsToDelete);
 }
 
 function openBulkForwardModal() {
