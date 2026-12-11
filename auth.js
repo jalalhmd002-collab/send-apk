@@ -198,6 +198,7 @@ async function logoutUser() {
   onlinePhones.clear();
   typingUsers = {};
   closeTopDropdown();
+  closeAddContactDialog();
   closeLogoutConfirmModal();
   closeProfileModal();
   closeAdminModal();

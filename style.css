@@ -309,6 +309,7 @@ header {
 }
 
 .account-drawer,
+.add-contact-dialog,
 .members-dialog,
 .app-exit-dialog {
   position: fixed;
@@ -321,6 +322,7 @@ header {
 }
 
 .account-drawer::backdrop,
+.add-contact-dialog::backdrop,
 .members-dialog::backdrop,
 .app-exit-dialog::backdrop {
   background: rgba(9, 11, 15, 0.72);
@@ -437,6 +439,7 @@ header {
 }
 
 .account-drawer button:focus-visible,
+.add-contact-dialog :is(button, input):focus-visible,
 .members-dialog :is(button, input, select):focus-visible {
   outline: 2px solid #5eead4;
   outline-offset: 2px;
@@ -531,23 +534,43 @@ header {
   background: var(--bg-elevated);
 }
 
-/* Home Screen Chat List */
-.add-contact-form {
-  flex-shrink: 0;
-  padding: 10px 12px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-soft);
+.add-contact-dialog {
+  width: min(420px, calc(100% - 32px));
+  border-radius: 16px;
 }
 
-.add-contact-fields {
+.add-contact-panel {
+  padding: 18px;
+}
+
+.add-contact-heading {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 
-.add-contact-fields input {
-  flex: 1;
+.add-contact-heading h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.add-contact-form {
+  display: grid;
+}
+
+.add-contact-form label {
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.add-contact-form input {
+  width: 100%;
   min-width: 0;
-  padding: 8px;
+  margin-bottom: 12px;
+  padding: 10px;
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   background: var(--bg-chat);
@@ -556,16 +579,21 @@ header {
   font-size: 16px;
 }
 
-.add-contact-fields button {
-  white-space: nowrap;
+.add-contact-form button:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
-.add-contact-status:not(:empty) {
+.add-contact-status {
   color: var(--text-muted);
-  padding-top: 5px;
   font-size: 13px;
 }
 
+.add-contact-status:not(:empty) {
+  margin-top: 10px;
+}
+
+/* Home Screen Chat List */
 #membersMenuBtn[hidden] {
   display: none;
 }
@@ -1921,6 +1949,10 @@ header {
   color: var(--text-muted);
 }
 
+.msg-edited-label {
+  white-space: nowrap;
+}
+
 .forward-msg-btn {
   color: var(--accent);
   cursor: pointer;
@@ -2088,6 +2120,44 @@ footer {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+#chatComposerFooter.is-editing {
+  flex-wrap: wrap;
+}
+
+.message-edit-indicator:not([hidden]) {
+  flex: 0 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 10px;
+  border-inline-start: 2px solid var(--accent);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  font-size: 13px;
+}
+
+.message-edit-indicator button {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+}
+
+.message-edit-error {
+  flex-basis: 100%;
+  color: var(--danger);
+}
+
+.message-edit-error:empty,
+.message-save-icon,
+.is-editing .message-send-icon {
+  display: none;
+}
+
+.is-editing .message-save-icon {
+  display: block;
 }
 
 .media-action-btn {

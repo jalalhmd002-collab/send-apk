@@ -344,6 +344,7 @@ function handleToastClick() {
 // التنقل بين الشاشة الرئيسية وشاشة المحادثة والقائمة المنسدلة
 // ==========================================
 function switchScreenView(viewName) {
+  if (viewName !== 'CHAT') cancelMessageEdit(false);
   activeView = viewName;
   const homeEl = document.getElementById('homeScreen');
   const chatEl = document.getElementById('chatScreen');
@@ -384,6 +385,19 @@ function toggleTopDropdown(event) {
 function closeTopDropdown() {
   const menu = document.getElementById('topDropdownMenu');
   if (menu?.open) menu.close();
+}
+
+function openAddContactDialog() {
+  if (!currentUser || isLoggingOut) return;
+  const dialog = document.getElementById('addContactDialog');
+  if (dialog.open) return;
+  closeTopDropdown();
+  dialog.showModal();
+}
+
+function closeAddContactDialog() {
+  const dialog = document.getElementById('addContactDialog');
+  if (dialog.open) dialog.close();
 }
 
 function toggleChatDropdown(event) {
@@ -471,7 +485,7 @@ function getMessagesSignature(list) {
     .map(m => {
       const readCount = Array.isArray(m.read_by) ? m.read_by.length : 0;
       const reactions = m.reactions && typeof m.reactions === 'object' ? JSON.stringify(m.reactions) : '';
-      return `${m.id}:${m.is_read ? 1 : 0}:${readCount}:${m.is_deleted ? 1 : 0}:${m.is_pinned ? 1 : 0}:${m.content || ''}:${reactions}`;
+      return `${m.id}:${m.is_read ? 1 : 0}:${readCount}:${m.is_deleted ? 1 : 0}:${m.is_pinned ? 1 : 0}:${m.edited_at || ''}:${m.content || ''}:${reactions}`;
     })
     .join('|');
 }
@@ -638,7 +652,15 @@ async function syncConversationData() {
   if (!currentUser || isLoggingOut || session !== messageSession) return;
 
   if (!messagesRes.error && Array.isArray(messagesRes.data)) {
-    messages = messagesRes.data.slice().reverse();
+    const locallyEditedMessages = new Map(messages.filter(message => message.edited_at)
+      .map(message => [String(message.id), message]));
+    messages = messagesRes.data.slice().reverse().map(message => {
+      const edited = locallyEditedMessages.get(String(message.id));
+      if (edited && (!message.edited_at || Date.parse(edited.edited_at) > Date.parse(message.edited_at))) {
+        return { ...message, content: edited.content, edited_at: edited.edited_at };
+      }
+      return message;
+    });
   }
 
   if (!storiesRes.error && Array.isArray(storiesRes.data)) {
@@ -859,7 +881,7 @@ async function startRealtimeAndPresence() {
 
 function handleTypingInput(el) {
   autoResizeTextarea(el);
-  if (!presenceChannel || !currentUser) return;
+  if (messageEdit || !presenceChannel || !currentUser) return;
 
   const hasText = el.value.trim().length > 0;
   presenceChannel
@@ -1036,9 +1058,11 @@ function updateUserHeaderUI() {
 
 const messageDrafts = new Map();
 let messageSession = 0;
+let messageEdit = null;
 
 function setActiveChatTarget(targetId) {
   if (targetId === activeTargetId) return;
+  cancelMessageEdit(false);
   const input = document.getElementById('messageInput');
   messageDrafts.set(activeTargetId, input.value);
   activeTargetId = targetId;
@@ -1048,11 +1072,126 @@ function setActiveChatTarget(targetId) {
 
 function resetMessageDrafts() {
   messageSession += 1;
+  cancelMessageEdit(false);
   messageDrafts.clear();
   activeTargetId = 'GROUP';
   const input = document.getElementById('messageInput');
   input.value = '';
   autoResizeTextarea(input);
+}
+
+function canEditMessage(msg) {
+  return Boolean(currentUser && !currentUser.is_suspended && msg &&
+    msg.sender_phone === currentUser.phone && !msg.is_deleted && !msg.media_url && !msg.media_type &&
+    parseForwardedContent(msg.content).cleanContent.trim() && isMessageInActiveChat(msg));
+}
+
+function updateMessageComposerControls() {
+  const isEditing = Boolean(messageEdit);
+  const isSaving = Boolean(messageEdit?.saving);
+  const input = document.getElementById('messageInput');
+  const sendButton = document.getElementById('sendBtn');
+
+  document.getElementById('chatComposerFooter').classList.toggle('is-editing', isEditing);
+  document.getElementById('messageEditIndicator').hidden = !isEditing;
+  document.getElementById('messageEditCancelBtn').disabled = isSaving;
+  document.getElementById('attachMediaBtn').disabled = isUploadingMedia || isEditing;
+  document.getElementById('voiceRecordBtn').disabled = isUploadingMedia || isEditing;
+  input.readOnly = isSaving;
+  if (isEditing) input.setAttribute('aria-describedby', 'messageEditLabel messageEditError');
+  else input.removeAttribute('aria-describedby');
+  sendButton.disabled = isUploadingMedia || isSaving;
+  sendButton.setAttribute('aria-label', isEditing ? 'حفظ التعديل' : 'إرسال');
+}
+
+function startMessageEdit(messageId) {
+  if (isUploadingMedia || isRecordingVoice || messageEdit?.saving || isLoggingOut) return;
+  const msg = messages.find(item => String(item.id) === messageId);
+  if (!canEditMessage(msg)) return;
+
+  closeAllMessageDropdowns();
+  const input = document.getElementById('messageInput');
+  const { cleanContent } = parseForwardedContent(msg.content);
+  messageEdit = {
+    id: messageId,
+    originalContent: msg.content,
+    cleanContent,
+    draft: messageEdit ? messageEdit.draft : input.value,
+    saving: false
+  };
+  document.getElementById('messageEditError').textContent = '';
+  input.value = cleanContent;
+  updateMessageComposerControls();
+  autoResizeTextarea(input);
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+function cancelMessageEdit(focus = true) {
+  if (!messageEdit) return;
+  const input = document.getElementById('messageInput');
+  input.value = messageEdit.draft;
+  messageEdit = null;
+  document.getElementById('messageEditError').textContent = '';
+  updateMessageComposerControls();
+  autoResizeTextarea(input);
+  if (focus) input.focus();
+}
+
+async function saveMessageEdit() {
+  const edit = messageEdit;
+  if (!edit || edit.saving || !currentUser || isLoggingOut) return false;
+  const session = messageSession;
+  const input = document.getElementById('messageInput');
+  const errorEl = document.getElementById('messageEditError');
+  const text = input.value.trim();
+  if (!text) {
+    errorEl.textContent = 'اكتب نص الرسالة قبل الحفظ';
+    return false;
+  }
+  if (text === edit.cleanContent.trim()) {
+    cancelMessageEdit();
+    return true;
+  }
+
+  const prefix = edit.originalContent.slice(0, edit.originalContent.length - edit.cleanContent.length);
+  errorEl.textContent = '';
+  edit.saving = true;
+  updateMessageComposerControls();
+  try {
+    const { data, error } = await supabaseClient.rpc('messenger_edit_message', {
+      p_session: contactSessionToken,
+      p_message_id: edit.id,
+      p_expected_content: edit.originalContent,
+      p_content: prefix + text
+    });
+    if (session !== messageSession) return false;
+    if (error) throw error;
+
+    const msg = messages.find(item => String(item.id) === edit.id);
+    if (msg && (!msg.edited_at || Date.parse(msg.edited_at) <= Date.parse(data.edited_at))) {
+      Object.assign(msg, { content: data.content, edited_at: data.edited_at });
+    }
+    if (messageEdit === edit) cancelMessageEdit();
+    renderDirectory();
+    scheduleRenderMessages();
+    return true;
+  } catch (error) {
+    if (messageEdit === edit) {
+      errorEl.textContent = error.code === 'PT409'
+        ? 'تغيّرت الرسالة. أغلق التعديل وافتحه من جديد.'
+        : 'تعذر حفظ التعديل. حاول مرة أخرى.';
+    }
+    if (session === messageSession && error.code === 'PT409') {
+      syncConversationData().catch(console.warn);
+    }
+    return false;
+  } finally {
+    if (messageEdit === edit) {
+      edit.saving = false;
+      updateMessageComposerControls();
+    }
+  }
 }
 
 async function selectTarget(targetPhone) {
@@ -1442,9 +1581,13 @@ function restoreMessageDraft(destination, draft) {
   if (!draft || !isMessageSendSessionActive(destination)) return;
   const input = document.getElementById('messageInput');
   const isActiveChat = activeTargetId === destination.targetId;
-  const newerDraft = isActiveChat ? input.value : messageDrafts.get(destination.targetId);
+  const newerDraft = isActiveChat ? (messageEdit ? messageEdit.draft : input.value) : messageDrafts.get(destination.targetId);
   const restored = newerDraft ? `${draft}\n${newerDraft}` : draft;
   if (isActiveChat) {
+    if (messageEdit) {
+      messageEdit.draft = restored;
+      return;
+    }
     input.value = restored;
     autoResizeTextarea(input);
   } else {
@@ -1453,6 +1596,7 @@ function restoreMessageDraft(destination, draft) {
 }
 
 async function sendMessage(mediaPayload = null, destination = captureMessageDestination(), draft) {
+  if (!mediaPayload && messageEdit) return saveMessageEdit();
   if (!isMessageSendSessionActive(destination)) return false;
   const input = document.getElementById('messageInput');
   if (!mediaPayload && !input.value.trim()) return false;
@@ -1747,6 +1891,7 @@ function createMessageRowElement(msg, isAdmin, isPublicGroup) {
   row.dataset.msgId = msgIdStr;
   row.dataset.selected = String(isSelected);
   row.dataset.pinned = String(msg.is_pinned === true);
+  row.dataset.editedAt = msg.edited_at || '';
 
   if (isSelectionMode && canSelect) {
     row.onclick = e => {
@@ -1927,6 +2072,16 @@ function createMessageRowElement(msg, isAdmin, isPublicGroup) {
     dropdownMenu.appendChild(copyOpt);
   }
 
+  if (canEditMessage(msg)) {
+    const editOpt = document.createElement('button');
+    editOpt.type = 'button';
+    editOpt.className = 'msg-dropdown-option';
+    editOpt.innerHTML =
+      '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m16 4 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15l-1 5z"/></svg><span>تعديل</span>';
+    editOpt.onclick = () => startMessageEdit(msgIdStr);
+    dropdownMenu.appendChild(editOpt);
+  }
+
   const isMsgPinned = msg.is_pinned === true;
   const pinOpt = document.createElement('button');
   pinOpt.type = 'button';
@@ -1978,6 +2133,13 @@ function createMessageRowElement(msg, isAdmin, isPublicGroup) {
 
   const metaDiv = document.createElement('div');
   metaDiv.className = 'msg-meta';
+
+  if (msg.edited_at) {
+    const editedLabel = document.createElement('span');
+    editedLabel.className = 'msg-edited-label';
+    editedLabel.textContent = '(معدلة)';
+    metaDiv.appendChild(editedLabel);
+  }
 
   const timeSpan = document.createElement('span');
   timeSpan.textContent = formatTime(msg.created_at);
@@ -2123,6 +2285,12 @@ function renderMessages() {
     const isMe = currentUser && msg.sender_phone === currentUser.phone;
     const isSelected = isSelectionMode && selectedMessageIds.has(msgIdStr);
     let row = existingRows.get(msgIdStr);
+
+    if (row && row.dataset.editedAt !== (msg.edited_at || '')) {
+      const editedRow = createMessageRowElement(msg, isAdmin, isPublicGroup);
+      row.replaceWith(editedRow);
+      row = editedRow;
+    }
 
     if (!row) {
       row = createMessageRowElement(msg, isAdmin, isPublicGroup);
@@ -2278,6 +2446,10 @@ function closeTopMostOverlayOrModal() {
     backMembersModal();
     return true;
   }
+  if (document.getElementById('addContactDialog').open) {
+    closeAddContactDialog();
+    return true;
+  }
   if (document.getElementById('topDropdownMenu').open) {
     closeTopDropdown();
     return true;
@@ -2325,6 +2497,10 @@ function closeTopMostOverlayOrModal() {
 
 function handleAppBack() {
   if (closeTopMostOverlayOrModal()) return;
+  if (messageEdit) {
+    if (!messageEdit.saving) cancelMessageEdit(false);
+    return;
+  }
   if (currentUser && activeView === 'CHAT') {
     goBackToChatList();
     return;
@@ -2544,7 +2720,10 @@ async function deletePrivateGroup() {
 }
 
 Object.assign(window, {
+  cancelMessageEdit,
   addContact,
+  openAddContactDialog,
+  closeAddContactDialog,
   enableNotificationsAndAudio,
   toggleMuteForChat,
   togglePinForChat,
@@ -2690,12 +2869,14 @@ function canUserDeleteMessage(msg) {
 }
 
 function enterBulkDeleteSelectionMode() {
+  cancelMessageEdit(false);
   isSelectionMode = true;
   selectedMessageIds.clear();
   renderMessages();
 }
 
 function enterSelectionModeWithMessage(msgIdStr) {
+  cancelMessageEdit(false);
   const targetMsg = messages.find(m => String(m.id) === String(msgIdStr));
   isSelectionMode = true;
   selectedMessageIds.clear();
@@ -3063,21 +3244,15 @@ function setUploadBusy(busy, label = 'جاري رفع الملف...') {
   isUploadingMedia = busy;
   const bar = document.getElementById('uploadStatusBar');
   const textEl = document.getElementById('uploadStatusText');
-  const attachBtn = document.getElementById('attachMediaBtn');
-  const voiceBtn = document.getElementById('voiceRecordBtn');
-  const sendBtn = document.getElementById('sendBtn');
-
   if (textEl) textEl.textContent = label;
   if (bar) bar.classList.toggle('active', busy);
-  if (attachBtn) attachBtn.disabled = busy;
-  if (voiceBtn) voiceBtn.disabled = busy;
-  if (sendBtn) sendBtn.disabled = busy;
+  updateMessageComposerControls();
 }
 
 let mediaPickerDestination = null;
 
 function triggerMediaPicker() {
-  if (isUploadingMedia) return;
+  if (isUploadingMedia || messageEdit) return;
   mediaPickerDestination = captureMessageDestination();
   if (!mediaPickerDestination) return;
   const input = document.getElementById('mediaFileInput');
@@ -3105,7 +3280,7 @@ async function handleMediaFileSelected(event) {
 }
 
 async function toggleVoiceRecording() {
-  if (isUploadingMedia || !currentUser) return;
+  if (isUploadingMedia || messageEdit || !currentUser) return;
   const btn = document.getElementById('voiceRecordBtn');
 
   if (isRecordingVoice && mediaRecorder) {
@@ -3119,6 +3294,10 @@ async function toggleVoiceRecording() {
   if (!destination) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (messageEdit) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
     audioChunks = [];
     mediaRecorder = new MediaRecorder(stream);
     isRecordingVoice = true;
@@ -3145,7 +3324,7 @@ async function toggleVoiceRecording() {
 }
 
 async function uploadBlobAndSend(blobOrFile, originalName, mediaType, destination = captureMessageDestination()) {
-  if (isUploadingMedia || !isMessageSendSessionActive(destination)) return;
+  if (isUploadingMedia || messageEdit || !isMessageSendSessionActive(destination)) return;
   const draft = takeMessageDraft(destination);
   setUploadBusy(true, 'جاري رفع الملف...');
   try {
