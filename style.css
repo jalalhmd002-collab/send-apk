@@ -532,6 +532,44 @@ header {
 }
 
 /* Home Screen Chat List */
+.add-contact-form {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.add-contact-fields {
+  display: flex;
+  gap: 8px;
+}
+
+.add-contact-fields input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--bg-chat);
+  color: var(--text-main);
+  font: inherit;
+  font-size: 16px;
+}
+
+.add-contact-fields button {
+  white-space: nowrap;
+}
+
+.add-contact-status:not(:empty) {
+  color: var(--text-muted);
+  padding-top: 5px;
+  font-size: 13px;
+}
+
+#membersMenuBtn[hidden] {
+  display: none;
+}
+
 #homeChatList {
   flex: 1;
   overflow-y: auto;

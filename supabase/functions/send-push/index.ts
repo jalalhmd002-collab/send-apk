@@ -13,6 +13,7 @@ interface ServiceAccount {
 interface PushRequestBody {
   recipientPhones?: string[];
   recipientPhone?: string;
+  publicGroupSession?: string;
   title?: string;
   body?: string;
   data?: Record<string, unknown>;
@@ -138,8 +139,7 @@ Deno.serve(async (req: Request) => {
 
     const serviceAccount = JSON.parse(serviceAccountRaw) as ServiceAccount;
     const supabaseUrl = Deno.env.get('SUPABASE_URL');
-    const supabaseKey =
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY');
+    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
 
     if (!supabaseUrl || !supabaseKey) {
       return new Response(JSON.stringify({ error: 'Missing Supabase environment variables' }), {
@@ -156,38 +156,42 @@ Deno.serve(async (req: Request) => {
         : [];
     const phones = [...new Set(rawPhones.map((p) => String(p || '').trim()).filter(Boolean))];
 
-    if (!phones.length) {
+    if (!reqBody.publicGroupSession && !phones.length) {
       return new Response(JSON.stringify({ sent: 0, message: 'No recipient phones provided' }), {
         status: 200,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });
     }
 
-    const inList = phones.map((p) => `"${p.replace(/"/g, '')}"`).join(',');
-    const membersUrl = `${supabaseUrl}/rest/v1/members?select=phone,fcm_token&phone=in.(${encodeURIComponent(inList)})`;
-    const membersRes = await fetch(membersUrl, {
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
-      },
-    });
-
-    if (!membersRes.ok) {
-      const errText = await membersRes.text();
-      return new Response(JSON.stringify({ error: `Failed to fetch members: ${errText}` }), {
-        status: 500,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    const authHeaders = { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` };
+    let recipientTokens: Array<string | null | undefined>;
+    if (reqBody.publicGroupSession) {
+      const response = await fetch(`${supabaseUrl}/rest/v1/rpc/messenger_public_push_tokens`, {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ p_session: reqBody.publicGroupSession }),
       });
+      if (!response.ok) {
+        return new Response(JSON.stringify({ error: 'Could not authorize public group push' }), {
+          status: response.status < 500 ? 401 : 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      recipientTokens = await response.json();
+    } else {
+      const inList = phones.map((p) => `"${p.replace(/"/g, '')}"`).join(',');
+      const membersUrl = `${supabaseUrl}/rest/v1/members?select=fcm_token&phone=in.(${encodeURIComponent(inList)})`;
+      const response = await fetch(membersUrl, { headers: authHeaders });
+      if (!response.ok) {
+        return new Response(JSON.stringify({ error: 'Could not fetch recipient tokens' }), {
+          status: 500,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        });
+      }
+      const rows = (await response.json()) as Array<{ fcm_token?: string | null }>;
+      recipientTokens = rows.map(row => row.fcm_token);
     }
-
-    const rows = (await membersRes.json()) as Array<{ phone: string; fcm_token?: string | null }>;
-    const tokens = [
-      ...new Set(
-        rows
-          .map((r) => (r.fcm_token ? String(r.fcm_token).trim() : ''))
-          .filter(Boolean),
-      ),
-    ];
+    const tokens = [...new Set(recipientTokens.map(token => String(token || '').trim()).filter(Boolean))];
 
     if (!tokens.length) {
       return new Response(JSON.stringify({ sent: 0, message: 'No FCM tokens found for recipients' }), {

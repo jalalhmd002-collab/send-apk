@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pchat-pwa-v27';
+const CACHE_NAME = 'pchat-pwa-v29';
 const APP_SHELL_ASSETS = [
   './',
   './index.html',

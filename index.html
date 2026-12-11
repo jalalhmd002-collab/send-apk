@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <title>مجموعة التواصل الخاصة</title>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <meta name="theme-color" content="#181a1f">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -13,6 +13,11 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 <link rel="manifest" href="./manifest.json">
 <link rel="stylesheet" href="style.css">
+<script defer src="config.js"></script>
+<script defer src="auth.js"></script>
+<script defer src="chat.js"></script>
+<script defer src="stories.js"></script>
+<script defer src="calls.js"></script>
 </head>
 <body>
 
@@ -54,7 +59,7 @@
         </button>
       </div>
       <div class="header-titles">
-        <h1 id="homeHeaderTitle" onclick="handleHeaderTap()">مجموعة التواصل الخاصة</h1>
+        <h1 id="homeHeaderTitle">مجموعة التواصل الخاصة</h1>
         <span id="homeOnlineSummary">المحادثات</span>
       </div>
     </div>
@@ -62,6 +67,16 @@
 
   <!-- شريط الحالات الأفقي (24 ساعة) -->
   <section id="storiesBar" class="stories-bar-wrap" aria-label="الحالات"></section>
+
+  <form class="add-contact-form" onsubmit="addContact(event)">
+    <div class="add-contact-fields">
+      <input id="contactIdentifier" type="text" placeholder="البريد أو اسم المستخدم أو رقم الهاتف"
+        aria-label="البريد الإلكتروني أو اسم المستخدم أو رقم الهاتف" aria-describedby="addContactStatus"
+        dir="auto" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="254" required>
+      <button type="submit" id="addContactBtn" class="btn-accent-sm">إضافة جهة اتصال</button>
+    </div>
+    <div id="addContactStatus" class="add-contact-status" role="status"></div>
+  </form>
 
   <div id="homeChatList" aria-label="قائمة المحادثات"></div>
 </section>
@@ -82,7 +97,7 @@
       <button type="button" id="createPrivateGroupBtn" class="dropdown-item account-primary-action" onclick="closeTopDropdown(); openPrivateGroupModal()">
         <span aria-hidden="true">+</span> مجموعة
       </button>
-      <button type="button" id="membersMenuBtn" class="dropdown-item account-primary-action" onclick="closeTopDropdown(); openAdminModal()">
+      <button type="button" id="membersMenuBtn" class="dropdown-item account-primary-action" onclick="closeTopDropdown(); openAdminModal()" hidden>
         <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></svg>
         الأعضاء
       </button>
@@ -254,21 +269,6 @@
   </div>
 </div>
 
-<!-- نافذة رمز المشرف السري -->
-<div class="modal-overlay" id="adminPinModal">
-  <div class="modal-card">
-    <div class="modal-title">صلاحية المشرف</div>
-    <div class="form-group">
-      <input type="password" id="adminPinInput" placeholder="أدخل رمز المشرف" onkeypress="if(event.key==='Enter') submitAdminPin()">
-    </div>
-    <div class="error-text" id="adminPinError"></div>
-    <div class="modal-btns">
-      <button class="btn-cancel" onclick="closeAdminPinModal()">إلغاء</button>
-      <button class="btn-accent-sm" style="flex:1" onclick="submitAdminPin()">تفعيل</button>
-    </div>
-  </div>
-</div>
-
 <dialog class="members-dialog" id="adminPanelModal" aria-labelledby="membersListHeading" onclick="if(event.target===this) closeAdminModal()" oncancel="event.preventDefault(); backMembersModal()">
   <section class="member-card-panel" data-members-view="list">
     <div class="member-card-heading">
@@ -328,6 +328,12 @@
         </label>
         <label for="adminUserPhone">رقم الهاتف
           <input type="tel" id="adminUserPhone" dir="ltr" required>
+        </label>
+        <label for="adminUserEmail">البريد الإلكتروني (اختياري)
+          <input type="email" id="adminUserEmail" dir="ltr" maxlength="254">
+        </label>
+        <label for="adminUsername">اسم المستخدم (اختياري)
+          <input type="text" id="adminUsername" dir="auto" autocapitalize="none" maxlength="254">
         </label>
         <label for="adminUserPassword"><span id="adminPasswordLabel">كلمة المرور</span>
           <input type="password" id="adminUserPassword" autocomplete="new-password" required>
@@ -606,11 +612,6 @@
   </div>
 </div>
 
-<script src="config.js"></script>
-<script src="auth.js"></script>
-<script src="chat.js"></script>
-<script src="stories.js"></script>
-<script src="calls.js"></script>
 <script>
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

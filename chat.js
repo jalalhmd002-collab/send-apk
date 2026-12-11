@@ -449,6 +449,9 @@ document.addEventListener('click', () => {
 // التحديث والمزامنة مع Supabase
 // ==========================================
 const SYNC_MESSAGES_LIMIT = 250;
+let membersLoaded = false;
+let membersLoadFailed = false;
+let membersSync = null;
 
 function getUserHeaderSignature(user) {
   if (!user) return '';
@@ -458,7 +461,7 @@ function getUserHeaderSignature(user) {
 function getMembersSignature(list) {
   if (!Array.isArray(list) || !list.length) return '';
   return list
-    .map(m => `${m.phone || ''}:${m.name || ''}:${m.avatar_url || ''}:${m.role || ''}:${m.is_suspended ? 1 : 0}:${m.status_text || ''}`)
+    .map(m => `${m.phone || ''}:${m.name || ''}:${m.avatar_url || ''}:${m.role || ''}:${m.is_suspended ? 1 : 0}:${m.status_text || ''}:${m.created_at || ''}`)
     .join('\n');
 }
 
@@ -500,53 +503,139 @@ function scheduleDeferredStoriesRender() {
   });
 }
 
-async function syncAll() {
-  if (!currentUser || isLoggingOut) return;
+function syncMembers() {
+  if (!currentUser || isLoggingOut || !supabaseClient || !contactSessionToken) return Promise.resolve();
   const session = messageSession;
 
-  const prevUserSig = getUserHeaderSignature(currentUser);
-  const prevMembersSig = getMembersSignature(members);
+  if (membersSync?.session === session) {
+    membersSync.refreshRequested = true;
+    return membersSync.promise;
+  }
+
+  const sync = { session, refreshRequested: true };
+  membersSync = sync;
+  sync.promise = (async () => {
+    try {
+      while (sync.refreshRequested && session === messageSession && currentUser && !isLoggingOut) {
+        sync.refreshRequested = false;
+        try {
+          await loadMembers(sync);
+        } catch (error) {
+          if (session !== messageSession) return;
+          membersLoadFailed = true;
+          updateUserHeaderUI();
+        console.warn('[Supabase] Could not load contacts:', error.message);
+        }
+      }
+    } finally {
+      if (membersSync === sync) membersSync = null;
+    }
+  })();
+  return sync.promise;
+}
+
+async function loadMembers(sync) {
+  const { data, error } = await supabaseClient.rpc('messenger_contacts', { p_session: contactSessionToken });
+  if (sync.session !== messageSession || sync.refreshRequested || !currentUser) return;
+  if (error?.code === 'PT401' || (!error && !data?.user)) {
+    await logoutUser();
+    document.getElementById('loginError').textContent = 'يرجى تسجيل الدخول مرة أخرى';
+    return;
+  }
+  if (error) throw error;
+
+  const { user: freshMe, contacts: nextMembers } = data;
+  const membersChanged = getMembersSignature(members) !== getMembersSignature(nextMembers);
+  const needsStatusUpdate = !membersLoaded || membersLoadFailed;
+  const userChanged = getUserHeaderSignature(currentUser) !== getUserHeaderSignature(freshMe);
+  if (membersChanged) members = nextMembers;
+  membersLoaded = true;
+  membersLoadFailed = false;
+  if (userChanged) {
+    currentUser = freshMe;
+    saveCachedUserSession(currentUser);
+  }
+  if (needsStatusUpdate || userChanged || membersChanged) updateUserHeaderUI();
+  if (userChanged || membersChanged) {
+    renderDirectory();
+    if (activeView === 'CHAT') renderMessages();
+    if (stories.length > 0) scheduleDeferredStoriesRender();
+  }
+  if (userChanged && !canManageMembers()) closeAdminModal();
+}
+
+async function addContact(event) {
+  event.preventDefault();
+  if (!currentUser || !contactSessionToken || isLoggingOut) return;
+  const session = messageSession;
+  const input = document.getElementById('contactIdentifier');
+  const button = document.getElementById('addContactBtn');
+  const status = document.getElementById('addContactStatus');
+  const identifier = input.value.trim();
+  if (!identifier || button.disabled) return;
+
+  status.textContent = 'جاري البحث…';
+  button.disabled = true;
+  try {
+    await initializeSupabaseClient();
+    if (session !== messageSession) return;
+    const { data, error } = await supabaseClient.rpc('messenger_add_contact', {
+      p_session: contactSessionToken, p_identifier: identifier
+    });
+    if (session !== messageSession) return;
+    if (error?.code === 'PT401') {
+      await syncMembers();
+      return;
+    }
+    if (error) throw error;
+
+    const messagesByResult = {
+      added: 'تمت إضافة جهة الاتصال',
+      exists: 'جهة الاتصال مضافة بالفعل',
+      self: 'لا يمكنك إضافة حسابك',
+      ambiguous: 'استخدم رقم الهاتف لتحديد الحساب',
+      not_found: 'لم يتم العثور على عضو بهذا المعرّف'
+    };
+    status.textContent = messagesByResult[data.result] || 'تعذر إضافة جهة الاتصال';
+    if (data.contact) {
+      if (!members.some(member => member.phone === data.contact.phone)) {
+        members = [...members, data.contact];
+        renderDirectory();
+      }
+      input.value = '';
+      await syncMembers();
+      if (session === messageSession && !realtimeChannel && membersLoaded) {
+        await Promise.allSettled([startRealtimeAndPresence(), syncConversationData()]);
+      }
+    }
+  } catch (error) {
+    if (session === messageSession) status.textContent = 'تعذر إضافة جهة الاتصال. حاول مرة أخرى.';
+    console.warn('[Supabase] Could not add contact:', error.message);
+  } finally {
+    if (session === messageSession) button.disabled = false;
+  }
+}
+
+function syncAll() {
+  return Promise.all([syncMembers(), syncConversationData()]);
+}
+
+async function syncConversationData() {
+  if (!currentUser || isLoggingOut || !supabaseClient) return;
+  const session = messageSession;
+
   const prevMessagesSig = getMessagesSignature(messages);
   const prevStoriesSig = getStoriesSignature(stories);
   const prevGroupsSig = getPrivateGroupsSignature(privateGroups);
 
   const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  const [membersRes, messagesRes, storiesRes, groupsRes] = await Promise.all([
-    supabaseClient.from('members').select('*').order('created_at', { ascending: true }),
+  const [messagesRes, storiesRes, groupsRes] = await Promise.all([
     supabaseClient.from('messages').select('*').order('created_at', { ascending: false }).limit(SYNC_MESSAGES_LIMIT),
     supabaseClient.from('stories').select('*').gte('created_at', cutoff24h).order('created_at', { ascending: true }),
     supabaseClient.from('groups').select('*').order('created_at', { ascending: true })
   ]);
   if (!currentUser || isLoggingOut || session !== messageSession) return;
-
-  if (!membersRes.error && Array.isArray(membersRes.data)) {
-    members = membersRes.data;
-    const myNormPhone = normalizePhone(currentUser.phone);
-    let freshMe = members.find(m => normalizePhone(m.phone) === myNormPhone);
-    // A directory response can be paginated, so only end a session after checking its own row.
-    if (!freshMe && !(memberRequestPending && normalizePhone(editingPhoneTarget) === myNormPhone)) {
-      const { data, error } = await supabaseClient.from('members').select('*').eq('phone', myNormPhone).maybeSingle();
-      if (!currentUser || isLoggingOut || session !== messageSession || normalizePhone(currentUser.phone) !== myNormPhone) return;
-      if (!error && !data) {
-        await logoutUser();
-        document.getElementById('loginError').textContent = 'هذا الحساب لم يعد مسجلاً';
-        return;
-      }
-      freshMe = data;
-    }
-    if (freshMe && freshMe.is_suspended === true) {
-      await logoutUser();
-      document.getElementById('loginError').textContent = 'تم إيقاف حسابك';
-      return;
-    }
-    if (freshMe) {
-      currentUser = { ...freshMe, phone: normalizePhone(freshMe.phone) };
-      if (typeof saveCachedUserSession === 'function') {
-        saveCachedUserSession(currentUser);
-      }
-    }
-  }
 
   if (!messagesRes.error && Array.isArray(messagesRes.data)) {
     messages = messagesRes.data.slice().reverse();
@@ -566,32 +655,24 @@ async function syncAll() {
     }
   }
 
-  const userChanged = getUserHeaderSignature(currentUser) !== prevUserSig;
-  const membersChanged = getMembersSignature(members) !== prevMembersSig;
   const messagesChanged = getMessagesSignature(messages) !== prevMessagesSig;
   const storiesChanged = getStoriesSignature(stories) !== prevStoriesSig;
   const groupsChanged = getPrivateGroupsSignature(privateGroups) !== prevGroupsSig;
 
-  if (userChanged) {
-    updateUserHeaderUI();
-  }
-  if (userChanged || membersChanged || messagesChanged || groupsChanged) {
+  if (groupsChanged) updateUserHeaderUI();
+  if (messagesChanged || groupsChanged) {
     renderDirectory();
   }
-  if (activeView === 'CHAT' && (userChanged || membersChanged || messagesChanged || groupsChanged)) {
+  if (activeView === 'CHAT' && (messagesChanged || groupsChanged)) {
     renderMessages();
   }
-  if (storiesChanged || (stories.length > 0 && (userChanged || membersChanged))) {
-    scheduleDeferredStoriesRender();
-  }
-
+  if (storiesChanged) scheduleDeferredStoriesRender();
   await markActiveChatMessagesRead();
-
-  refreshMembersModal();
 }
 
 async function startRealtimeAndPresence() {
-  if (!currentUser) return;
+  if (!currentUser || !supabaseClient || isLoggingOut) return;
+  const session = messageSession;
 
   if (realtimeChannel) {
     await supabaseClient.removeChannel(realtimeChannel);
@@ -599,6 +680,7 @@ async function startRealtimeAndPresence() {
   if (presenceChannel) {
     await supabaseClient.removeChannel(presenceChannel);
   }
+  if (!currentUser || isLoggingOut || session !== messageSession) return;
 
   realtimeChannel = supabaseClient
     .channel('public:chat-sync')
@@ -692,11 +774,8 @@ async function startRealtimeAndPresence() {
         scheduleRenderMessages();
       }
     })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'members' }, async () => {
-      await syncAll();
-    })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'groups' }, async () => {
-      await syncAll();
+      await syncConversationData();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'stories' }, async payload => {
       if (payload.eventType === 'INSERT') {
@@ -719,13 +798,15 @@ async function startRealtimeAndPresence() {
     })
     .subscribe();
 
-  presenceChannel = supabaseClient.channel('room:presence', {
+  const channel = supabaseClient.channel('room:presence', {
     config: { presence: { key: currentUser.phone } }
   });
+  presenceChannel = channel;
 
-  presenceChannel
+  channel
     .on('presence', { event: 'sync' }, () => {
-      const state = presenceChannel.presenceState();
+      if (presenceChannel !== channel || !currentUser) return;
+      const state = channel.presenceState();
       const nextOnline = new Set();
       const nextTyping = {};
       Object.keys(state).forEach(phoneKey => {
@@ -761,8 +842,8 @@ async function startRealtimeAndPresence() {
       }
     })
     .subscribe(async status => {
-      if (status === 'SUBSCRIBED') {
-        await presenceChannel.track({
+      if (status === 'SUBSCRIBED' && presenceChannel === channel && currentUser) {
+        await channel.track({
           phone: currentUser.phone,
           name: currentUser.name,
           typing_to: null,
@@ -825,10 +906,14 @@ function updateUserHeaderUI() {
   }
 
   if (homeOnlineSummary) {
-    const otherOnlineCount = Array.from(onlinePhones).filter(p => !currentUser || p !== currentUser.phone).length;
-    homeOnlineSummary.textContent =
-      otherOnlineCount > 0 ? `${otherOnlineCount} متصل الآن` : 'اضغط على أي محادثة للبدء';
+    const otherOnlineCount = members.filter(member => onlinePhones.has(member.phone)).length;
+    if (currentUser && !membersLoaded) {
+      homeOnlineSummary.textContent = membersLoadFailed ? 'تعذر تحميل جهات الاتصال' : 'جاري تحميل جهات الاتصال…';
+    } else {
+      homeOnlineSummary.textContent = otherOnlineCount > 0 ? `${otherOnlineCount} متصل الآن` : 'اضغط على أي محادثة للبدء';
+    }
   }
+  document.getElementById('membersMenuBtn').hidden = !canManageMembers();
 
   const titleEl = document.getElementById('appHeaderTitle');
   const subEl = document.getElementById('currentUserSubtitle');
@@ -891,8 +976,7 @@ function updateUserHeaderUI() {
       subEl.classList.add('typing-indicator-sub');
     } else {
       subEl.classList.remove('typing-indicator-sub');
-      const activeMembersCount = members.filter(m => !m.is_suspended).length;
-      subEl.textContent = `${activeMembersCount} أعضاء في المجموعة`;
+      subEl.textContent = 'محادثة جماعية';
     }
   } else if (isPrivateGroupTarget(activeTargetId)) {
     const pg = getPrivateGroupByTarget(activeTargetId);
@@ -982,39 +1066,31 @@ async function selectTarget(targetPhone) {
   await markActiveChatMessagesRead();
 }
 
-function getUnreadCountForTarget(targetId) {
-  if (!currentUser) return 0;
-  return messages.filter(m => {
-    if (m.sender_phone === currentUser.phone) return false;
-    const deletedBy = Array.isArray(m.deleted_by) ? m.deleted_by : [];
-    if (deletedBy.includes(currentUser.phone)) return false;
-    const readBy = Array.isArray(m.read_by) ? m.read_by : [];
-    if (readBy.includes(currentUser.phone)) return false;
+function getDirectoryMessageSummaries() {
+  const summaries = new Map();
+  if (!currentUser) return summaries;
+  const phone = currentUser.phone;
+  for (const message of messages) {
+    if (Array.isArray(message.deleted_by) && message.deleted_by.includes(phone)) continue;
+    const sentByMe = message.sender_phone === phone;
+    let target;
+    if (isPrivateGroupTarget(message.chat_id)) target = message.chat_id;
+    else if (!message.receiver_phone) target = 'GROUP';
+    else if (sentByMe) target = message.receiver_phone;
+    else if (message.receiver_phone === phone) target = message.sender_phone;
+    if (!target) continue;
 
-    if (targetId === 'GROUP') {
-      return !m.receiver_phone && !isPrivateGroupTarget(m.chat_id);
+    let summary = summaries.get(target);
+    if (!summary) {
+      summary = { unread: 0, lastMsg: null };
+      summaries.set(target, summary);
     }
-    if (isPrivateGroupTarget(targetId)) {
-      return m.chat_id === targetId;
+    summary.lastMsg = message;
+    if (!sentByMe && !(Array.isArray(message.read_by) && message.read_by.includes(phone))) {
+      summary.unread += 1;
     }
-    return !isPrivateGroupTarget(m.chat_id) && m.sender_phone === targetId && m.receiver_phone === currentUser.phone;
-  }).length;
-}
-
-function getLastMessageForTarget(targetId) {
-  if (!currentUser) return null;
-  const thread = messages.filter(m => {
-    const deletedBy = Array.isArray(m.deleted_by) ? m.deleted_by : [];
-    if (deletedBy.includes(currentUser.phone)) return false;
-    if (targetId === 'GROUP') return !m.receiver_phone && !isPrivateGroupTarget(m.chat_id);
-    if (isPrivateGroupTarget(targetId)) return m.chat_id === targetId;
-    return (
-      !isPrivateGroupTarget(m.chat_id) &&
-      ((m.sender_phone === currentUser.phone && m.receiver_phone === targetId) ||
-        (m.sender_phone === targetId && m.receiver_phone === currentUser.phone))
-    );
-  });
-  return thread.length ? thread[thread.length - 1] : null;
+  }
+  return summaries;
 }
 
 function formatLastMessageSnippet(msg) {
@@ -1066,27 +1142,30 @@ function isMessageForwarded(msg) {
 function renderDirectory() {
   const listEl = document.getElementById('homeChatList');
   if (!listEl) return;
-  listEl.innerHTML = '';
 
   const entries = [];
+  const summaries = getDirectoryMessageSummaries();
+  const emptySummary = { unread: 0, lastMsg: null };
+  const membersByPhone = new Map(members.map(member => [member.phone, member]));
+  const typingByTarget = new Map();
+  for (const [phone, target] of Object.entries(typingUsers)) {
+    if (phone !== currentUser?.phone && !typingByTarget.has(target)) typingByTarget.set(target, phone);
+  }
 
   // 1. إعداد بيانات بطاقة المجموعة العامة
-  const groupUnread = getUnreadCountForTarget('GROUP');
+  const { unread: groupUnread, lastMsg: lastGroupMsg } = summaries.get('GROUP') || emptySummary;
   const groupMuted = isChatMuted('GROUP');
   const groupPinned = isChatPinned('GROUP');
-  const lastGroupMsg = getLastMessageForTarget('GROUP');
-  const groupTypingPhones = Object.keys(typingUsers).filter(
-    p => p !== (currentUser && currentUser.phone) && typingUsers[p] === 'GROUP'
-  );
+  const groupTypingPhone = typingByTarget.get('GROUP');
 
   let groupSubText = 'اضغط لفتح محادثة المجموعة العامة';
   let groupSubTyping = false;
-  if (groupTypingPhones.length > 0) {
-    const typer = members.find(m => m.phone === groupTypingPhones[0]);
-    groupSubText = `${typer ? typer.name : groupTypingPhones[0]} يكتب الآن...`;
+  if (groupTypingPhone) {
+    const typer = membersByPhone.get(groupTypingPhone);
+    groupSubText = `${typer ? typer.name : groupTypingPhone} يكتب الآن...`;
     groupSubTyping = true;
   } else if (lastGroupMsg) {
-    const senderM = members.find(m => m.phone === lastGroupMsg.sender_phone);
+    const senderM = membersByPhone.get(lastGroupMsg.sender_phone);
     const prefix =
       currentUser && lastGroupMsg.sender_phone === currentUser.phone
         ? 'أنت: '
@@ -1114,22 +1193,19 @@ function renderDirectory() {
     .filter(pg => currentUser && isUserInPrivateGroup(pg, currentUser.phone))
     .forEach(pg => {
       const pgTargetId = `group_${pg.id}`;
-      const pgUnread = getUnreadCountForTarget(pgTargetId);
+      const { unread: pgUnread, lastMsg: lastPgMsg } = summaries.get(pgTargetId) || emptySummary;
       const pgMuted = isChatMuted(pgTargetId);
       const pgPinned = isChatPinned(pgTargetId);
-      const lastPgMsg = getLastMessageForTarget(pgTargetId);
-      const pgTypingPhones = Object.keys(typingUsers).filter(
-        p => p !== (currentUser && currentUser.phone) && typingUsers[p] === pgTargetId
-      );
+      const pgTypingPhone = typingByTarget.get(pgTargetId);
 
       let pgSubText = 'مجموعة خاصة';
       let pgSubTyping = false;
-      if (pgTypingPhones.length > 0) {
-        const typer = members.find(m => m.phone === pgTypingPhones[0]);
-        pgSubText = `${typer ? typer.name : pgTypingPhones[0]} يكتب الآن...`;
+      if (pgTypingPhone) {
+        const typer = membersByPhone.get(pgTypingPhone);
+        pgSubText = `${typer ? typer.name : pgTypingPhone} يكتب الآن...`;
         pgSubTyping = true;
       } else if (lastPgMsg) {
-        const senderM = members.find(m => m.phone === lastPgMsg.sender_phone);
+        const senderM = membersByPhone.get(lastPgMsg.sender_phone);
         const prefix =
           currentUser && lastPgMsg.sender_phone === currentUser.phone
             ? 'أنت: '
@@ -1159,10 +1235,9 @@ function renderDirectory() {
     .filter(m => !m.is_suspended && (!currentUser || m.phone !== currentUser.phone))
     .forEach(m => {
       const isOnline = onlinePhones.has(m.phone);
-      const unread = getUnreadCountForTarget(m.phone);
+      const { unread, lastMsg } = summaries.get(m.phone) || emptySummary;
       const memberMuted = isChatMuted(m.phone);
       const memberPinned = isChatPinned(m.phone);
-      const lastMsg = getLastMessageForTarget(m.phone);
       const isTypingToMe = currentUser && typingUsers[m.phone] === currentUser.phone;
 
       let subText = (m.status_text && m.status_text.trim()) || (isOnline ? 'متصل الآن' : 'غير متصل');
@@ -1208,6 +1283,7 @@ function renderDirectory() {
   });
 
   // 4. رسم بطاقات المحادثات
+  const fragment = document.createDocumentFragment();
   entries.forEach(entry => {
     const item = document.createElement('div');
     item.className = 'chat-list-item';
@@ -1217,7 +1293,7 @@ function renderDirectory() {
       : entry.isGroup
         ? `<div class="chat-item-avatar group-avatar">عام</div>`
         : `<div class="chat-item-avatar">
-             ${renderAvatarInnerHtml(entry.member, entry.name)}
+             ${renderAvatarInnerHtml(entry.member, entry.name, true)}
              <span class="chat-item-online-dot ${entry.isOnline ? 'online' : ''}"></span>
            </div>`;
 
@@ -1255,8 +1331,9 @@ function renderDirectory() {
       e.preventDefault();
       togglePinForChat(entry.targetId);
     };
-    listEl.appendChild(item);
+    fragment.appendChild(item);
   });
+  listEl.replaceChildren(fragment);
 }
 
 
@@ -1329,7 +1406,7 @@ function captureMessageDestination() {
   const group = getPrivateGroupByTarget(targetId);
   if (isPrivateGroupTarget(targetId) && (!group || !isUserInPrivateGroup(group, senderPhone))) return null;
 
-  const groupPhones = group ? group.members : isPublicGroup ? members.map(member => member.phone) : null;
+  const groupPhones = group?.members;
   return {
     session: messageSession,
     targetId,
@@ -1339,7 +1416,8 @@ function captureMessageDestination() {
     chatId: group ? targetId : null,
     recipientPhones: groupPhones
       ? groupPhones.filter(phone => normalizePhone(phone) !== normalizePhone(senderPhone))
-      : [targetId],
+      : isPublicGroup ? [] : [targetId],
+    publicGroupSession: isPublicGroup ? contactSessionToken : undefined,
     pushTitle: group ? `${senderName} (${group.name || 'مجموعة خاصة'})`
       : isPublicGroup ? `${senderName} (المجموعة العامة)` : senderName,
     pushTarget: group || isPublicGroup ? targetId : senderPhone
@@ -1436,6 +1514,7 @@ async function sendMessage(mediaPayload = null, destination = captureMessageDest
     : mediaLabels[mediaPayload?.media_type] || `📄 ${mediaPayload?.media_name || 'مرفق'}`;
   sendPushNotification({
     recipientPhones: destination.recipientPhones,
+    publicGroupSession: destination.publicGroupSession,
     title: destination.pushTitle,
     body: pushBody,
     data: { type: 'message', target: destination.pushTarget }
@@ -2219,7 +2298,6 @@ function closeTopMostOverlayOrModal() {
     ['forwardModal', closeForwardModal],
     ['storyCreatorModal', closeStoryCreatorModal],
     ['profileModal', closeProfileModal],
-    ['adminPinModal', closeAdminPinModal],
     ['logoutConfirmModal', closeLogoutConfirmModal],
     ['chatDropdownMenu', closeChatDropdown]
   ];
@@ -2307,12 +2385,25 @@ window.addEventListener('pageshow', () => {
   }
 });
 
-window.addEventListener('online', () => {
-  if (currentUser) {
-    startRealtimeAndPresence().catch(() => {});
-    syncAll().catch(() => {});
+window.addEventListener('online', async () => {
+  if (!currentUser || isLoggingOut) return;
+  const session = messageSession;
+  try {
+    await initializeSupabaseClient();
+    if (session !== messageSession || !currentUser || isLoggingOut) return;
+    await Promise.allSettled([startRealtimeAndPresence(), syncAll()]);
+  } catch (error) {
+    console.warn('[Supabase] Could not reconnect:', error.message);
   }
 });
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncMembers();
+});
+
+setInterval(() => {
+  if (!document.hidden && navigator.onLine) syncMembers();
+}, 60000);
 
 window.initAppHistoryGuard = initAppHistoryGuard;
 
@@ -2324,6 +2415,10 @@ function renderPrivateGroupChecklist(selectedPhonesSet) {
   const eligible = members.filter(
     m => !m.is_suspended && (!currentUser || normalizePhone(m.phone) !== normalizePhone(currentUser.phone))
   );
+  const known = new Set(eligible.map(member => normalizePhone(member.phone)));
+  for (const phone of selectedPhonesSet) {
+    if (phone !== normalizePhone(currentUser?.phone) && !known.has(phone)) eligible.push({ phone, name: phone });
+  }
 
   if (!eligible.length) {
     listEl.innerHTML =
@@ -2414,7 +2509,7 @@ async function savePrivateGroup() {
       return;
     }
     closePrivateGroupModal();
-    await syncAll();
+    await syncConversationData();
   } else {
     const { data, error } = await supabaseClient
       .from('groups')
@@ -2426,7 +2521,7 @@ async function savePrivateGroup() {
       return;
     }
     closePrivateGroupModal();
-    await syncAll();
+    await syncConversationData();
     if (data && data.id) {
       selectTarget(`group_${data.id}`);
     }
@@ -2444,11 +2539,12 @@ async function deletePrivateGroup() {
       setActiveChatTarget('GROUP');
       switchScreenView('HOME');
     }
-    await syncAll();
+    await syncConversationData();
   });
 }
 
 Object.assign(window, {
+  addContact,
   enableNotificationsAndAudio,
   toggleMuteForChat,
   togglePinForChat,

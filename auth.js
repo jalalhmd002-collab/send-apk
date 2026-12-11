@@ -3,6 +3,7 @@
 // ==========================================
 const SESSION_COOKIE_PHONE_KEY = 'pchat_session_phone';
 const SESSION_COOKIE_USER_KEY = 'pchat_cached_user';
+const CONTACT_SESSION_KEY = 'pchat_contact_session_v1';
 
 function setSessionCookie(name, value, days = 365) {
   try {
@@ -76,12 +77,7 @@ async function handleLogin() {
       errEl.textContent = 'تعذر تحميل إعدادات الاتصال. حاول مرة أخرى.';
       return;
     }
-    const { data, error } = await client
-      .from('members')
-      .select('*')
-      .eq('phone', phone)
-      .eq('password', password)
-      .maybeSingle();
+    const { data, error } = await client.rpc('messenger_login', { p_phone: phone, p_password: password });
 
     if (error) {
       errEl.textContent = 'خطأ في الاتصال بقاعدة البيانات: ' + error.message;
@@ -93,16 +89,23 @@ async function handleLogin() {
       return;
     }
 
-    if (data.is_suspended) {
+    if (data.suspended) {
       errEl.textContent = 'تم إيقاف هذا الحساب من قبل المشرف';
       return;
     }
 
-    currentUser = { ...data };
+    contactSessionToken = data.session;
+    try {
+      localStorage.setItem(CONTACT_SESSION_KEY, contactSessionToken);
+    } catch (e) {}
+    currentUser = data.user;
     saveCachedUserSession(currentUser);
     passInput.value = '';
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');
+    updateUserHeaderUI();
+    renderDirectory();
+    scheduleDeferredStoriesRender();
 
     ensureAudioContext();
     requestBrowserNotificationPermission();
@@ -158,10 +161,12 @@ async function confirmAndLogout() {
 async function logoutUser() {
   if (isLoggingOut) return;
   isLoggingOut = true;
-  const phone = currentUser?.phone;
+  const session = contactSessionToken;
+  contactSessionToken = null;
   try {
     localStorage.removeItem(SESSION_STORAGE_KEY);
     localStorage.removeItem(CACHED_USER_STORAGE_KEY);
+    localStorage.removeItem(CONTACT_SESSION_KEY);
   } catch (e) {}
   deleteSessionCookie(SESSION_COOKIE_PHONE_KEY);
   deleteSessionCookie(SESSION_COOKIE_USER_KEY);
@@ -176,7 +181,19 @@ async function logoutUser() {
   realtimeChannel = null;
   presenceChannel = null;
   currentUser = null;
+  members = [];
+  adminMembers = [];
+  adminMembersLoaded = false;
+  adminMembersLoadFailed = false;
+  messages = [];
+  stories = [];
+  privateGroups = [];
+  membersLoaded = false;
+  membersLoadFailed = false;
   resetMessageDrafts();
+  document.getElementById('contactIdentifier').value = '';
+  document.getElementById('addContactBtn').disabled = false;
+  document.getElementById('addContactStatus').textContent = '';
   switchScreenView('HOME');
   onlinePhones.clear();
   typingUsers = {};
@@ -185,7 +202,7 @@ async function logoutUser() {
   closeProfileModal();
   closeAdminModal();
   const [tokenCleared] = await Promise.all([
-    clearFcmTokenOnLogout(phone),
+    revokeContactSession(session),
     Promise.allSettled(channels.map(channel => supabaseClient.removeChannel(channel)))
   ]);
   isLoggingOut = false;
@@ -196,56 +213,6 @@ async function logoutUser() {
 }
 
 
-function handleHeaderTap() {
-  headerTapCount += 1;
-  clearTimeout(headerTapTimer);
-  headerTapTimer = setTimeout(() => {
-    headerTapCount = 0;
-  }, 1500);
-
-  if (headerTapCount >= 5) {
-    headerTapCount = 0;
-    document.getElementById('adminPinInput').value = '';
-    document.getElementById('adminPinError').textContent = '';
-    document.getElementById('adminPinModal').style.display = 'flex';
-    document.getElementById('adminPinInput').focus();
-  }
-}
-
-function closeAdminPinModal() {
-  document.getElementById('adminPinModal').style.display = 'none';
-}
-
-async function submitAdminPin() {
-  const pin = document.getElementById('adminPinInput').value.trim();
-  const errEl = document.getElementById('adminPinError');
-  if (!pin) {
-    errEl.textContent = 'أدخل الرمز';
-    return;
-  }
-  if (!currentUser) {
-    errEl.textContent = 'يجب تسجيل الدخول أولاً';
-    return;
-  }
-  if (pin === '1234') {
-    const { error } = await supabaseClient
-      .from('members')
-      .update({ role: 'admin' })
-      .eq('phone', currentUser.phone);
-
-    if (error) {
-      errEl.textContent = error.message;
-      return;
-    }
-    currentUser.role = 'admin';
-    updateUserHeaderUI();
-    closeAdminPinModal();
-    await syncAll();
-  } else {
-    errEl.textContent = 'الرمز غير صحيح';
-  }
-}
-
 // ==========================================
 // إدارة الأعضاء
 // ==========================================
@@ -254,22 +221,61 @@ let membersPage = 0;
 let selectedMemberPhone = null;
 let pendingMemberAction = null;
 let memberRequestPending = false;
+let adminMembers = [];
+let adminMembersLoaded = false;
+let adminMembersLoadFailed = false;
+let adminMembersRequest = null;
 
 function canManageMembers() {
-  return currentUser?.role === "admin" && !isLoggingOut;
+  return currentUser?.role === "admin" && Boolean(supabaseClient && contactSessionToken) && !isLoggingOut;
 }
 
 function getSelectedMember() {
-  return members.find(member => member.phone === selectedMemberPhone);
+  return adminMembers.find(member => member.phone === selectedMemberPhone);
 }
 
 function openAdminModal() {
-  if (!currentUser) return;
+  if (!canManageMembers()) return;
   membersPage = 0;
   const modal = document.getElementById("adminPanelModal");
   showMembersView("list");
   if (!modal.open) modal.showModal();
   document.getElementById("membersListHeading").focus();
+  loadAdminMembers();
+}
+
+async function loadAdminMembers() {
+  if (!canManageMembers()) return;
+  const session = messageSession;
+  if (adminMembersRequest?.session === session) return adminMembersRequest.promise;
+  adminMembersLoadFailed = false;
+  refreshMembersModal();
+  const request = { session };
+  adminMembersRequest = request;
+  request.promise = (async () => {
+    try {
+      const nextMembers = [];
+      for (let offset = 0; ; offset += 500) {
+        const { data, error } = await supabaseClient.rpc('messenger_admin_members', {
+          p_session: contactSessionToken, p_offset: offset
+        });
+        if (session !== messageSession || !canManageMembers()) return;
+        if (error) throw error;
+        nextMembers.push(...data);
+        if (data.length < 500) break;
+      }
+      adminMembers = nextMembers;
+      adminMembersLoaded = true;
+    } catch (error) {
+      if (session !== messageSession) return;
+      adminMembersLoadFailed = true;
+      console.warn('[Supabase] Could not load members:', error.message);
+    } finally {
+      if (adminMembersRequest === request) adminMembersRequest = null;
+      if (session === messageSession) refreshMembersModal();
+    }
+  })();
+  return request.promise;
 }
 
 function closeAdminModal() {
@@ -370,6 +376,8 @@ function startEditMember() {
   document.getElementById("adminUserName").value = member.name || "";
   document.getElementById("adminUserPhone").value = member.phone || "";
   document.getElementById("adminUserRole").value = member.role || "member";
+  document.getElementById("adminUserEmail").value = member.email || "";
+  document.getElementById("adminUsername").value = member.username || "";
   document.getElementById("adminPasswordLabel").textContent = "كلمة مرور جديدة (اختياري)";
   document.getElementById("adminUserPassword").required = false;
   document.getElementById("adminSaveUserBtn").textContent = "حفظ التعديلات";
@@ -382,6 +390,8 @@ async function saveAdminUser() {
   const phone = normalizePhone(document.getElementById("adminUserPhone").value);
   const password = document.getElementById("adminUserPassword").value.trim();
   const role = document.getElementById("adminUserRole").value;
+  const email = document.getElementById("adminUserEmail").value.trim();
+  const username = document.getElementById("adminUsername").value.trim();
   const errEl = document.getElementById("adminFormError");
   const saveButton = document.getElementById("adminSaveUserBtn");
   const editPhone = editingPhoneTarget;
@@ -395,37 +405,37 @@ async function saveAdminUser() {
   errEl.textContent = "";
   memberRequestPending = saveButton.disabled = true;
   try {
-    const fields = { phone, name, role };
-    if (password) fields.password = password;
-    const query = supabaseClient.from("members");
-    const { data, error } = editPhone
-      ? await query.update(fields).eq("phone", editPhone).select("phone").maybeSingle()
-      : await query.insert([{ ...fields, is_suspended: false }]).select("phone").single();
+    const { data, error } = await supabaseClient.rpc("messenger_admin_save_member", {
+      p_session: contactSessionToken, p_previous_phone: editPhone,
+      p_phone: phone, p_name: name, p_role: role, p_password: password,
+      p_email: email, p_username: username
+    });
     if (session !== messageSession || !currentUser) return;
     if (error) throw error;
     if (!data) throw new Error("تعذر العثور على العضو أو تحديث بياناته");
 
-    const previousMember = members.find(member => member.phone === editPhone);
-    const updatedMember = { ...previousMember, phone, name, role };
+    const previousMember = adminMembers.find(member => member.phone === editPhone);
+    const updatedMember = { ...previousMember, phone, name, role, email, username };
     if (editPhone) {
-      members = members.map(member => member.phone === editPhone ? updatedMember : member);
+      adminMembers = adminMembers.map(member => member.phone === editPhone ? updatedMember : member);
       if (currentUser && normalizePhone(currentUser.phone) === normalizePhone(editPhone)) {
         Object.assign(currentUser, { phone, name, role });
         saveCachedUserSession(currentUser);
+        updateUserHeaderUI();
       }
     } else {
-      members = [...members, updatedMember];
+      adminMembers = [...adminMembers, updatedMember];
     }
 
     resetAdminForm();
     if (document.getElementById("adminPanelModal").open) {
       if (editPhone) openMemberDetail(updatedMember);
       else {
-        membersPage = Math.floor((members.length - 1) / getMembersPageSize());
+        membersPage = Math.floor((adminMembers.length - 1) / getMembersPageSize());
         showMembersView("list");
       }
     }
-    await syncAll().catch(console.error);
+    await Promise.all([loadAdminMembers(), syncMembers()]);
   } catch (error) {
     if (session === messageSession) errEl.textContent = error.message || "تعذر حفظ بيانات العضو";
   } finally {
@@ -470,28 +480,31 @@ async function saveMemberAction() {
   memberRequestPending = confirmButton.disabled = true;
 
   try {
-    const query = supabaseClient.from("members");
-    const { data, error } = await (remove ? query.delete() : query.update({ is_suspended: !member.is_suspended }))
-      .eq("phone", member.phone).select("phone").maybeSingle();
+    const suspended = !member.is_suspended;
+    const { data, error } = await supabaseClient.rpc("messenger_admin_member_action", {
+      p_session: contactSessionToken, p_phone: member.phone,
+      p_action: remove ? "delete" : suspended ? "suspend" : "restore"
+    });
     if (session !== messageSession || !currentUser) return;
     if (error) throw error;
     if (!data) throw new Error("تعذر العثور على العضو أو تنفيذ الإجراء");
     pendingMemberAction = null;
     document.getElementById("memberActionConfirm").hidden = true;
     if (remove) {
-      members = members.filter(entry => entry.phone !== member.phone);
+      adminMembers = adminMembers.filter(entry => entry.phone !== member.phone);
       selectedMemberPhone = null;
       showMembersView("list");
     } else {
-      member.is_suspended = !member.is_suspended;
-      renderMemberDetail(member);
+      const updatedMember = { ...getSelectedMember(), phone: member.phone, is_suspended: suspended };
+      adminMembers = adminMembers.map(entry => entry.phone === member.phone ? updatedMember : entry);
+      renderMemberDetail(updatedMember);
       document.getElementById("memberSuspendBtn").focus();
     }
-    if ((remove || member.is_suspended) && activeTargetId === member.phone && currentUser) {
+    if ((remove || suspended) && activeTargetId === member.phone && currentUser) {
       setActiveChatTarget("GROUP");
       goBackToChatList();
     }
-    await syncAll().catch(console.error);
+    await Promise.all([loadAdminMembers(), syncMembers()]);
   } catch (error) {
     if (session === messageSession) errEl.textContent = error.message || "تعذر تنفيذ الإجراء";
   } finally {
@@ -518,29 +531,38 @@ function renderAdminMembersList() {
   const list = document.getElementById("adminMembersList");
   const focusedPhone = list.contains(document.activeElement) ? document.activeElement.dataset.phone : null;
   const pageSize = getMembersPageSize();
-  const pageCount = Math.max(1, Math.ceil(members.length / pageSize));
+  const pageCount = Math.max(1, Math.ceil(adminMembers.length / pageSize));
   membersPage = Math.min(Math.max(0, membersPage), pageCount - 1);
   document.getElementById("adminAddMemberBtn").hidden = !canManageMembers();
-  document.getElementById("membersCount").textContent = `العدد: ${members.length}`;
+  document.getElementById("membersCount").textContent = adminMembersLoaded ? `العدد: ${adminMembers.length}` : "";
   document.getElementById("membersPagination").hidden = pageCount === 1;
   document.getElementById("membersPrevPage").disabled = membersPage === 0;
   document.getElementById("membersNextPage").disabled = membersPage === pageCount - 1;
   document.getElementById("membersPageIndicator").textContent = `${membersPage + 1} / ${pageCount}`;
   list.replaceChildren();
-  if (!members.length) {
+  if (adminMembersLoadFailed) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn-cancel";
+    retry.textContent = "تعذر تحميل الأعضاء · إعادة المحاولة";
+    retry.onclick = loadAdminMembers;
+    list.appendChild(retry);
+    if (!adminMembersLoaded) return;
+  }
+  if (!adminMembers.length) {
     const empty = document.createElement("div");
     empty.className = "member-empty";
-    empty.textContent = "لا يوجد أعضاء مسجلون";
+    empty.textContent = adminMembersLoaded ? "لا يوجد أعضاء مسجلون" : "جاري تحميل الأعضاء…";
     list.appendChild(empty);
     return;
   }
-  for (const member of members.slice(membersPage * pageSize, (membersPage + 1) * pageSize)) {
+  for (const member of adminMembers.slice(membersPage * pageSize, (membersPage + 1) * pageSize)) {
     const row = document.createElement("button");
     row.type = "button";
     row.className = "member-list-row";
     row.dataset.phone = member.phone;
     row.innerHTML = `
-      <span class="admin-member-avatar" aria-hidden="true">${renderAvatarInnerHtml(member, member.name)}</span>
+      <span class="admin-member-avatar" aria-hidden="true">${renderAvatarInnerHtml(member, member.name, true)}</span>
       <span class="member-list-text">
         <span class="member-list-name">${escapeHtml(member.name)}</span>
         <span class="member-phone" dir="ltr">${escapeHtml(member.phone)}</span>
@@ -602,7 +624,9 @@ function triggerAvatarPicker() {
 
 async function handleAvatarFileSelected(event) {
   const file = event.target.files && event.target.files[0];
-  if (!file || !currentUser) return;
+  if (!file || !currentUser || !supabaseClient || !contactSessionToken) return;
+  const session = contactSessionToken;
+  const phone = currentUser.phone;
 
   const errEl = document.getElementById('profileError');
   const btn = document.getElementById('changeAvatarBtn');
@@ -622,7 +646,7 @@ async function handleAvatarFileSelected(event) {
 
   try {
     const compressed = await compressAvatarToSquareBlob(file, 256, 0.75);
-    const storagePath = `avatars/${currentUser.phone}_${Date.now()}.${compressed.ext}`;
+    const storagePath = `avatars/${phone}_${Date.now()}.${compressed.ext}`;
 
     const { error: uploadErr } = await supabaseClient.storage
       .from(STORAGE_BUCKET)
@@ -639,10 +663,11 @@ async function handleAvatarFileSelected(event) {
     const { data: pubData } = supabaseClient.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
     const newAvatarUrl = pubData.publicUrl;
 
-    const { error: updateErr } = await supabaseClient
-      .from('members')
-      .update({ avatar_url: newAvatarUrl })
-      .eq('phone', currentUser.phone);
+    if (session !== contactSessionToken) return;
+    const { error: updateErr } = await supabaseClient.rpc('messenger_save_profile', {
+      p_session: session, p_name: null, p_status: null, p_password: null, p_avatar: newAvatarUrl
+    });
+    if (session !== contactSessionToken) return;
 
     if (updateErr) {
       errEl.textContent = 'فشل حفظ رابط الصورة: ' + updateErr.message;
@@ -651,10 +676,6 @@ async function handleAvatarFileSelected(event) {
 
     currentUser.avatar_url = newAvatarUrl;
     saveCachedUserSession(currentUser);
-    const memberIdx = members.findIndex(m => m.phone === currentUser.phone);
-    if (memberIdx !== -1) {
-      members[memberIdx].avatar_url = newAvatarUrl;
-    }
 
     const avatarPrev = document.getElementById('profileAvatarPreview');
     if (avatarPrev) {
@@ -677,7 +698,8 @@ function closeProfileModal() {
 }
 
 async function saveOwnProfile() {
-  if (!currentUser) return;
+  if (!currentUser || !supabaseClient || !contactSessionToken) return;
+  const session = contactSessionToken;
   const newName = document.getElementById('profileNameInput').value.trim();
   const newStatus = document.getElementById('profileStatusInput').value.trim().slice(0, 60);
   const newPassword = document.getElementById('profilePasswordInput').value.trim();
@@ -688,13 +710,10 @@ async function saveOwnProfile() {
     return;
   }
 
-  const updates = { name: newName, status_text: newStatus };
-  if (newPassword) updates.password = newPassword;
-
-  const { error } = await supabaseClient
-    .from('members')
-    .update(updates)
-    .eq('phone', currentUser.phone);
+  const { error } = await supabaseClient.rpc('messenger_save_profile', {
+    p_session: session, p_name: newName, p_status: newStatus, p_password: newPassword, p_avatar: null
+  });
+  if (session !== contactSessionToken) return;
 
   if (error) {
     errEl.textContent = error.message;
@@ -703,11 +722,10 @@ async function saveOwnProfile() {
 
   currentUser.name = newName;
   currentUser.status_text = newStatus;
-  if (newPassword) currentUser.password = newPassword;
   saveCachedUserSession(currentUser);
   updateUserHeaderUI();
   closeProfileModal();
-  await syncAll();
+  await syncMembers();
 }
 
 
@@ -725,13 +743,12 @@ function scheduleAfterFirstPaint(callback) {
 // استعادة الجلسة عند فتح الصفحة
 async function initApp() {
   initAppHistoryGuard();
-  requestNativeNotificationPermissions();
-  initPushNotifications();
   let savedPhone = null;
   let cachedUser = null;
 
   try {
     savedPhone = localStorage.getItem(SESSION_STORAGE_KEY);
+    contactSessionToken = localStorage.getItem(CONTACT_SESSION_KEY);
   } catch (e) {}
   if (!savedPhone) {
     savedPhone = getSessionCookie(SESSION_COOKIE_PHONE_KEY);
@@ -746,14 +763,11 @@ async function initApp() {
   const cachedPhone = cachedUser && cachedUser.phone ? normalizePhone(cachedUser.phone) : '';
   const sessionPhone = savedPhone || cachedPhone || '';
 
-  if (sessionPhone) {
+  if (sessionPhone && contactSessionToken) {
     currentUser =
       cachedUser && cachedPhone === sessionPhone
         ? { ...cachedUser, phone: sessionPhone }
         : { phone: sessionPhone, name: sessionPhone, role: 'member', avatar_url: null, status_text: '', is_suspended: false };
-
-    // إعادة تثبيت النسخة الاحتياطية في localStorage والكوكيز
-    saveCachedUserSession(currentUser);
 
     document.getElementById('loginScreen').style.display = 'none';
     switchScreenView('HOME');
@@ -768,14 +782,13 @@ async function initApp() {
       updateNotificationButtonUI();
       updateUserHeaderUI();
       renderDirectory();
-      requestBrowserNotificationPermission();
     } catch (e) {}
 
-    // تأجيل رسم الحالات لما بعد الرسم الأول لقائمة المحادثات
     scheduleAfterFirstPaint(() => {
-      if (currentUser && !isLoggingOut && typeof renderStoriesBar === 'function') {
-        renderStoriesBar();
-      }
+      if (!currentUser || isLoggingOut) return;
+      requestBrowserNotificationPermission();
+      initPushNotifications();
+      renderStoriesBar();
     });
 
     // بدء تهيئة Supabase دون حجب الرسم الأول للواجهة
@@ -784,15 +797,22 @@ async function initApp() {
       client = await initializeSupabaseClient();
     } catch (error) {
       console.warn('[Supabase] Startup configuration unavailable:', error.message);
+      if (currentUser && !isLoggingOut) {
+        membersLoadFailed = true;
+        updateUserHeaderUI();
+        refreshMembersModal();
+      }
       return;
     }
 
     if (!currentUser || isLoggingOut || !client) return;
+    await syncMembers();
+    if (!currentUser || !membersLoaded || isLoggingOut) return;
     if (latestFcmToken) saveFcmTokenToSupabase(latestFcmToken);
 
     await Promise.allSettled([
       startRealtimeAndPresence(),
-      syncAll()
+      syncConversationData()
     ]);
     return;
   }
@@ -805,6 +825,7 @@ async function initApp() {
   } catch (e) {}
   document.getElementById('homeScreen').classList.remove('active');
   document.getElementById('loginScreen').style.display = 'flex';
+  if (sessionPhone) document.getElementById('phoneInput').value = sessionPhone;
 
   initializeSupabaseClient().catch(error => {
     console.warn('[Supabase] Startup configuration unavailable:', error.message);
@@ -824,9 +845,6 @@ Object.assign(window, {
   handleLogoutInputCheck,
   confirmAndLogout,
   logoutUser,
-  handleHeaderTap,
-  closeAdminPinModal,
-  submitAdminPin,
   openAdminModal,
   closeAdminModal,
   backMembersModal,
@@ -846,8 +864,8 @@ Object.assign(window, {
   saveCachedUserSession
 });
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initApp);
-} else {
+if (document.readyState === 'complete') {
   initApp();
+} else {
+  document.addEventListener('DOMContentLoaded', initApp, { once: true });
 }

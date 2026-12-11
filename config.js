@@ -18,10 +18,38 @@ let pushListenersReady = null;
 
 let supabaseClient = null;
 let supabaseInitialization = null;
+let supabaseSdkLoading = null;
+
+function loadSupabaseSdk() {
+  if (window.supabase?.createClient) return Promise.resolve(window.supabase);
+  supabaseSdkLoading ??= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+    script.crossOrigin = 'anonymous';
+    script.onload = () => {
+      if (window.supabase?.createClient) resolve(window.supabase);
+      else {
+        script.remove();
+        reject(new Error('Supabase SDK did not initialize'));
+      }
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('Supabase SDK failed to load'));
+    };
+    document.head.appendChild(script);
+  }).finally(() => {
+    supabaseSdkLoading = null;
+  });
+  return supabaseSdkLoading;
+}
 
 async function loadSupabaseClient() {
   const configEndpoint = window.Capacitor?.isNativePlatform?.() ? './api/config.json' : '/api/config';
-  const response = await fetch(configEndpoint, { cache: 'no-store' });
+  const [response, sdk] = await Promise.all([
+    fetch(configEndpoint, { cache: 'no-store' }),
+    loadSupabaseSdk()
+  ]);
   if (!response.ok) throw new Error(`Supabase configuration request failed (${response.status})`);
 
   const { supabaseUrl, supabasePublishableKey } = await response.json();
@@ -30,7 +58,7 @@ async function loadSupabaseClient() {
     throw new Error('Invalid Supabase public configuration');
   }
 
-  supabaseClient = window.supabase.createClient(supabaseUrl, supabasePublishableKey);
+  supabaseClient = sdk.createClient(supabaseUrl, supabasePublishableKey);
   return supabaseClient;
 }
 
@@ -43,8 +71,9 @@ function initializeSupabaseClient() {
 }
 
 let currentUser = null;
+let contactSessionToken = null;
 let isLoggingOut = false;
-let members = [];
+let members = []; // Saved contacts for the signed-in user.
 let messages = [];
 let stories = [];
 let privateGroups = [];
@@ -69,9 +98,6 @@ let toastJumpTarget = 'GROUP';
 let titleFlashInterval = null;
 const originalDocTitle = document.title;
 
-// نقرات العنوان السرية للمشرف
-let headerTapCount = 0;
-let headerTapTimer = null;
 let typingDebounceTimer = null;
 
 // حالة منشئ وعارض الحالات (Stories)
@@ -162,10 +188,10 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function renderAvatarInnerHtml(memberObj, fallbackLabel) {
+function renderAvatarInnerHtml(memberObj, fallbackLabel, lazy = false) {
   const label = (fallbackLabel || (memberObj && memberObj.name) || '؟').trim().slice(0, 2) || '؟';
   if (memberObj && memberObj.avatar_url) {
-    return `<img class="avatar-img-fit" src="${escapeHtml(memberObj.avatar_url)}" alt="${escapeHtml(label)}" onerror="this.remove()">`;
+    return `<img class="avatar-img-fit"${lazy ? ' loading="lazy" decoding="async"' : ''} src="${escapeHtml(memberObj.avatar_url)}" alt="${escapeHtml(label)}" onerror="this.remove()">`;
   }
   return `<span>${escapeHtml(label)}</span>`;
 }
@@ -462,25 +488,24 @@ async function saveFcmTokenToSupabase(token) {
   const cleanToken = String(token || '').trim();
   if (!cleanToken) return;
   latestFcmToken = cleanToken;
-  if (!supabaseClient || !currentUser?.phone || isLoggingOut) return;
-  const phone = currentUser.phone;
+  if (!supabaseClient || !contactSessionToken || !currentUser || isLoggingOut) return;
+  const session = contactSessionToken;
   pendingFcmTokenWrite = pendingFcmTokenWrite.then(async () => {
-    const { error } = await supabaseClient.from('members')
-      .update({ fcm_token: cleanToken })
-      .eq('phone', phone);
+    const { error } = await supabaseClient.rpc('messenger_register_push', { p_session: session, p_token: cleanToken });
     if (error) throw error;
   }).catch(error => console.warn('[Push] Could not save device token:', error.message));
   await pendingFcmTokenWrite;
 }
 
-async function clearFcmTokenOnLogout(phone) {
-  if (!supabaseClient || !phone) return true;
+async function revokeContactSession(session) {
+  if (!supabaseClient || !session) return true;
   const deviceToken = latestFcmToken;
   await pendingFcmTokenWrite;
   try {
-    let update = supabaseClient.from('members').update({ fcm_token: null }).eq('phone', phone);
-    if (deviceToken) update = update.eq('fcm_token', deviceToken);
-    const { error } = await update;
+    const { error } = await supabaseClient.rpc('messenger_logout', {
+      p_session: session,
+      p_device_token: deviceToken
+    });
     if (error) throw error;
     return true;
   } catch (error) {
@@ -554,14 +579,15 @@ async function initPushNotifications() {
   }
 }
 
-async function sendPushNotification({ recipientPhones, title, body, data = {} }) {
-  if (!supabaseClient || !Array.isArray(recipientPhones) || !recipientPhones.length) return;
+async function sendPushNotification({ recipientPhones = [], publicGroupSession, title, body, data = {} }) {
+  if (!supabaseClient) return;
   const cleanedPhones = [...new Set(recipientPhones.map(normalizePhone).filter(Boolean))];
-  if (!cleanedPhones.length) return;
+  if (!publicGroupSession && !cleanedPhones.length) return;
   try {
     await supabaseClient.functions.invoke('send-push', {
       body: {
         recipientPhones: cleanedPhones,
+        publicGroupSession,
         title: String(title || 'تواصل'),
         body: String(body || ''),
         data
